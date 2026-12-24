@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import com.gusdslara.wearphone.core.Bounds
+import com.gusdslara.wearphone.core.Digits
 import com.gusdslara.wearphone.core.FieldEditor
 import com.gusdslara.wearphone.core.FieldInfo
 import com.gusdslara.wearphone.core.FieldSnapshot
@@ -216,7 +217,10 @@ class Fields(private val svc: WearPhoneService) {
     private fun settle(n: AccessibilityNodeInfo, before: String, expected: String): Boolean {
         if (expected == before) return true
         var changed = 0
-        for (i in 0 until 30) {
+        // Página lenta ainda pode aplicar: desistir cedo daria por recusado um texto aceito. Se a edição só mexe na
+        // pontuação de um número, o app costuma descartá-la, e não vale segurar os próximos dígitos.
+        val tries = if (Digits.same(before, expected)) 12 else 80
+        for (i in 0 until tries) {
             n.refresh()
             val now = if (n.isShowingHintText) "" else n.text?.toString() ?: ""
             if (now == expected) return true
