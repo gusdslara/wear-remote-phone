@@ -19,7 +19,8 @@ class TypingSession(private val sync: TextSync) {
     /** Compara com o que o celular tem agora. TEXT: o editor deve passar a mostrar o texto do campo. */
     fun check(): Change {
         if (moved()) return Change.FIELD
-        if (secure || sync.local.text == shown) return Change.NONE
+        // Número só formatado pelo app: trocar o texto reabriria o teclado a cada tecla, e as próximas se perderiam.
+        if (secure || sync.local.text == shown || Digits.same(shown, sync.local.text)) return Change.NONE
         shown = sync.local.text
         return Change.TEXT
     }
@@ -34,7 +35,7 @@ class TypingSession(private val sync: TextSync) {
         val now = sync.local.text
         if (now == base) sync.edit(b)
         // O campo tinha outro texto: leva só a diferença digitada, nunca o texto antigo inteiro.
-        else TextDiff.rebase(base, b.text, now)?.let { sync.edit(it) } ?: sync.keep(TextDiff.of(base, b.text).text)
+        else (Digits.rebase(base, b.text, now) ?: TextDiff.rebase(base, b.text, now))?.let { sync.edit(it) } ?: sync.keep(TextDiff.of(base, b.text).text)
         return true
     }
 

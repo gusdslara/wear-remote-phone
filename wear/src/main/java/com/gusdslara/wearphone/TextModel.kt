@@ -57,7 +57,7 @@ class TextModel(private val client: RemoteClient, private val scope: CoroutineSc
             client.texts.collect { s ->
                 sync.onState(s)
                 loaded = true
-                if (s.result == TextState.REJECTED) client.toasts.tryEmit("Este campo não aceitou o texto")
+                if (s.result == TextState.REJECTED && (sync.rejected || s.secure)) client.toasts.tryEmit("Este campo não aceitou o texto")
                 else if (s.secure && s.ack != 0) {
                     client.toasts.tryEmit(if (s.result == TextState.OK) "Campo atualizado" else PASSWORD_LOST)
                 }

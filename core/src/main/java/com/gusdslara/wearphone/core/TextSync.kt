@@ -97,9 +97,14 @@ class TextSync {
             return
         }
         when {
-            f == null -> if (!idle && s.token != before.token) { keepUnsent(before, null); local = s.buf } else if (idle) local = s.buf
+            idle -> local = s.buf
+            f == null -> if (s.token != before.token && !carry(before.text, before, s)) { keepUnsent(before, null); local = s.buf }
             lost && s.token == f.msg.token -> Unit // não chegou a ser aplicada: next() reenvia
-            s.result == TextState.CONFLICT || (lost && s.text != f.expected.text) -> { keepUnsent(before, f); local = s.buf }
+            s.result == TextState.CONFLICT || (lost && s.text != f.expected.text) ->
+                // O app pode só ter formatado o número: com a edição já aplicada (conexão caiu) ou antes de ela chegar.
+                if (!(lost && carry(f.expected.text, before, s)) && !carry(before.text, before, s)) { keepUnsent(before, f); local = s.buf }
+            // Pontuação que o campo não quis: o número está inteiro lá.
+            s.result == TextState.REJECTED && Digits.same(before.text, f.expected.text) && carry(f.expected.text, before, s) -> Unit
             s.result == TextState.REJECTED -> { rejected = true; keepUnsent(before, f); local = s.buf }
             local == f.expected -> local = s.buf // o app pode ter formatado o texto
             s.text != f.expected.text -> rebase(f.expected, s) // formatou, e a pessoa já tinha digitado mais
@@ -108,7 +113,14 @@ class TextSync {
 
     /** Leva o que foi digitado depois de [sent] para o texto que o app deixou no campo; se não couber, guarda. */
     private fun rebase(sent: TextBuf, s: TextState) {
-        local = TextDiff.rebase(sent.text, local.text, s.text) ?: s.buf.also { keep(TextDiff.of(sent.text, local.text).text) }
+        local = Digits.rebase(sent.text, local.text, s.text) ?: TextDiff.rebase(sent.text, local.text, s.text) ?: s.buf.also { keep(TextDiff.of(sent.text, local.text).text) }
+    }
+
+    /** Mesmo campo e mesmo número, só com outra formatação: o que se digitou desde [base] continua valendo. */
+    private fun carry(base: String, before: TextState, s: TextState): Boolean {
+        if (s.field != before.field || !before.whole || !s.whole) return false
+        local = Digits.rebase(base, local.text, s.text) ?: return false
+        return true
     }
 
     private fun keepUnsent(before: TextState, f: Flight?) {
