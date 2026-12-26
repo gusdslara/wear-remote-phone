@@ -33,6 +33,8 @@ object Msg {
     const val TEXT_EDIT = 10
     /** Liga/desliga o envio do conteúdo do campo em foco (tela Escrever aberta). */
     const val TEXT_GET = 11
+    /** Desbloquear com PIN ou senha, com resposta: só quando o celular anuncia [Feature.UNLOCK]. */
+    const val UNLOCK = 12
 
     const val INFO = 101
     const val FRAME = 102
@@ -43,6 +45,8 @@ object Msg {
     const val FIELD = 106
     /** Conteúdo do campo em foco: resposta a TEXT_GET e TEXT_EDIT. */
     const val TEXT_STATE = 107
+    /** Tipo da tela de bloqueio ou andamento de um UNLOCK. Só para relógios que anunciam [Feature.UNLOCK]. */
+    const val UNLOCK_STATE = 108
 }
 
 /**
@@ -51,7 +55,8 @@ object Msg {
  */
 object Feature {
     const val TEXT_EDIT = 1
-    const val ALL = TEXT_EDIT
+    const val UNLOCK = 2
+    const val ALL = TEXT_EDIT or UNLOCK
 
     fun has(set: Int, feature: Int) = set and feature != 0
 }
@@ -292,6 +297,22 @@ class TextState private constructor(
                 readBoolean(), readBoolean(), readText(), readBounds(), optionalInt(),
             )
         }
+    }
+}
+
+/** PIN ou senha para o celular digitar. O mesmo [id] nunca é digitado duas vezes. */
+class UnlockMsg(val id: Int, val secret: String) {
+    fun encode() = encode { writeInt(id); writeText(secret) }
+    /** Sem o segredo, para nunca vazar em log. */
+    override fun toString() = "UnlockMsg(id=$id)"
+    companion object { fun decode(b: ByteArray) = b.reader().run { UnlockMsg(readInt(), readText()) } }
+}
+
+/** [id] 0: só avisa qual é a tela de bloqueio. */
+data class UnlockState(val id: Int, val result: UnlockResult) {
+    fun encode() = encode { writeInt(id); writeInt(result.code.ordinal); writeInt(result.kind.ordinal); writeInt(result.wait) }
+    companion object {
+        fun decode(b: ByteArray) = b.reader().run { UnlockState(readInt(), UnlockResult(UnlockCode.of(readInt()), LockKind.of(readInt()), readInt())) }
     }
 }
 

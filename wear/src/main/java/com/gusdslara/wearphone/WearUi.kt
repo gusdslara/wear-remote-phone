@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -71,6 +72,7 @@ import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Delete
 import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.Grid3x3
 import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Keyboard
 import com.composables.icons.lucide.Layers
@@ -94,6 +96,7 @@ import com.composables.icons.lucide.ZoomIn
 import com.composables.icons.lucide.ZoomOut
 import com.gusdslara.wearphone.core.Act
 import com.gusdslara.wearphone.core.AppEntry
+import com.gusdslara.wearphone.core.LockKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
@@ -446,25 +449,59 @@ fun AppsScreen(vm: MainVm) {
     }
 }
 
-// ---------- PIN ----------
+// ---------- PIN e senha ----------
 
 @Composable
-fun PinScreen(vm: MainVm) {
+fun PinScreen(vm: MainVm, onPassword: () -> Unit) {
+    val lock = vm.lock
+    // Já acorda o celular, abre a tela de bloqueio e descobre o que ela pede enquanto se digita aqui.
+    LaunchedEffect(Unit) { if (lock.notice == null) lock.open() }
+    // Só null segue o celular: a escolha de quem usa vale mesmo se ele se enganar.
+    var chosen by remember { mutableStateOf<Boolean?>(null) }
+    val password = chosen ?: (lock.kind == LockKind.PASSWORD)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (password) PasswordEntry(lock, onPassword) { lock.notice = null; chosen = false }
+        else PinPad(vm) { lock.notice = null; chosen = true }
+        Toasts(vm)
+    }
+}
+
+/** O motivo da última recusa, com a contagem quando o celular impõe espera. */
+private fun lockNotice(lock: UnlockModel): String? = when {
+    lock.wait >= 60 -> "Aguarde ${(lock.wait + 59) / 60} min"
+    lock.wait > 0 -> "Aguarde ${lock.wait} s"
+    else -> lock.notice
+}
+
+@Composable
+private fun PasswordEntry(lock: UnlockModel, onPassword: () -> Unit, onPin: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth(0.8f), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Tok.gapSm),
+    ) {
+        val notice = lockNotice(lock)
+        Text(notice ?: "Senha do celular", style = Tok.label, color = if (notice != null) Tok.text else Tok.muted, textAlign = TextAlign.Center)
+        WideChip(Lucide.Keyboard, "Digitar senha") { if (lock.wait == 0) onPassword() }
+        WideChip(Lucide.Grid3x3, "Usar PIN") { onPin() }
+    }
+}
+
+@Composable
+private fun PinPad(vm: MainVm, onSwitch: () -> Unit) {
+    val lock = vm.lock
     var digits by remember { mutableStateOf("") }
     val haptic = LocalHapticFeedback.current
-    // Já acorda o celular e abre o teclado do PIN enquanto você digita aqui.
-    LaunchedEffect(Unit) { vm.client.action(Act.SHOW_BOUNCER) }
-
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val side = minOf(maxWidth, maxHeight)
         val keyW = side * 0.22f
         val keyH = side * 0.17f
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(
-                Modifier.height(side * 0.12f).semantics { contentDescription = "${digits.length} dígitos" },
+                Modifier.height(side * 0.12f).widthIn(max = side * 0.62f).semantics { contentDescription = "${digits.length} dígitos" },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (digits.isEmpty()) Text("PIN do celular", style = Tok.label, color = Tok.muted)
+                val notice = lockNotice(lock)
+                if (digits.isEmpty()) Text(notice ?: "PIN do celular", style = Tok.label, color = if (notice != null) Tok.text else Tok.muted, textAlign = TextAlign.Center, maxLines = 2)
                 else repeat(digits.length.coerceAtMost(12)) {
                     Box(Modifier.padding(horizontal = 3.dp).size(Tok.gapSm).background(Tok.accent, CircleShape))
                 }
@@ -472,12 +509,14 @@ fun PinScreen(vm: MainVm) {
             listOf("123", "456", "789", "<0>").forEach { r ->
                 Row {
                     r.forEach { ch ->
-                        val label = when (ch) { '<' -> "Apagar"; '>' -> "Confirmar"; else -> ch.toString() }
+                        // Sem nada digitado não há o que apagar: a tecla leva à senha com letras.
+                        val toPassword = ch == '<' && digits.isEmpty()
+                        val label = when (ch) { '<' -> if (toPassword) "Usar senha" else "Apagar"; '>' -> "Confirmar"; else -> ch.toString() }
                         val press = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             when (ch) {
-                                '<' -> digits = digits.dropLast(1)
-                                '>' -> if (digits.isNotEmpty()) { vm.unlock(digits); digits = "" }
+                                '<' -> if (digits.isEmpty()) onSwitch() else digits = digits.dropLast(1)
+                                '>' -> if (digits.isNotEmpty() && lock.wait == 0) { vm.unlock(digits); digits = "" }
                                 else -> if (digits.length < 16) digits += ch
                             }
                         }
@@ -491,7 +530,7 @@ fun PinScreen(vm: MainVm) {
                             contentAlignment = Alignment.Center,
                         ) {
                             when (ch) {
-                                '<' -> Icon(Lucide.Delete, null, tint = Tok.text, modifier = Modifier.size(Tok.icon))
+                                '<' -> Icon(if (toPassword) Lucide.Keyboard else Lucide.Delete, null, tint = Tok.text, modifier = Modifier.size(Tok.icon))
                                 '>' -> Icon(Lucide.Check, null, tint = Tok.onAccent, modifier = Modifier.size(Tok.icon))
                                 else -> Text(ch.toString(), style = Tok.digit, color = Tok.text)
                             }
@@ -500,7 +539,6 @@ fun PinScreen(vm: MainVm) {
                 }
             }
         }
-        Toasts(vm)
     }
 }
 

@@ -14,6 +14,8 @@ import com.gusdslara.wearphone.core.Link
 import com.gusdslara.wearphone.core.Msg
 import com.gusdslara.wearphone.core.TextEditMsg
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockState
 import java.io.ByteArrayOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.max
@@ -33,6 +35,7 @@ class Session(private val svc: WearPhoneService, val link: Link) {
     /** A tela Escrever do relógio está aberta: manda o conteúdo do campo quando mudar. */
     @Volatile var watchingText = false
         private set
+    val unlocks get() = Feature.has(features, Feature.UNLOCK)
     val editsText get() = Feature.has(features, Feature.TEXT_EDIT)
 
     /** Há um pedido de quadro ainda sem resposta. */
@@ -71,6 +74,7 @@ class Session(private val svc: WearPhoneService, val link: Link) {
                         val (pin, submit) = Codec.readPin(p.payload)
                         svc.control.unlock(pin, submit)
                     }
+                    Msg.UNLOCK -> svc.control.unlock(this, UnlockMsg.decode(p.payload))
                     Msg.TEXT -> { svc.capturer.boost(); svc.control.typeText(Codec.readStr(p.payload)) }
                     Msg.TEXT_GET -> {
                         watchingText = Codec.readBool(p.payload)
@@ -105,6 +109,8 @@ class Session(private val svc: WearPhoneService, val link: Link) {
     fun sendField(f: FieldInfo) { if (editsText) runCatching { link.send(Msg.FIELD, f.encode()) } }
 
     fun sendText(s: TextState) { if (editsText) runCatching { link.send(Msg.TEXT_STATE, s.encode()) } }
+
+    fun sendUnlock(s: UnlockState) { if (unlocks) runCatching { link.send(Msg.UNLOCK_STATE, s.encode()) } }
 
     fun sendInfo() = runCatching { link.send(Msg.INFO, svc.info().encode()) }
 

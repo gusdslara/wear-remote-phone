@@ -10,9 +10,10 @@ import android.os.Looper
 class WakeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setShowWhenLocked(true)
         setTurnScreenOn(true)
         val km = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        // Para abrir o PIN, esta tela não pode aparecer por cima do bloqueio: ao cobri-lo, o sistema refaz a tela de
+        // bloqueio e cancela o pedido ou fecha o teclado do PIN já aberto, conforme quem chegar primeiro.
         if (intent.getBooleanExtra(EXTRA_DISMISS, false) && km.isKeyguardLocked) {
             km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
                 override fun onDismissSucceeded() = finish()
@@ -22,6 +23,7 @@ class WakeActivity : Activity() {
             // Segurança: não fica presa se o sistema não responder.
             Handler(Looper.getMainLooper()).postDelayed({ if (!isFinishing) finish() }, 30_000)
         } else {
+            setShowWhenLocked(true)
             Handler(Looper.getMainLooper()).postDelayed({ finish() }, 400)
         }
     }

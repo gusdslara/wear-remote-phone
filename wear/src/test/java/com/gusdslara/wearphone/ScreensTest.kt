@@ -2,6 +2,7 @@ package com.gusdslara.wearphone
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
@@ -45,7 +46,14 @@ import com.gusdslara.wearphone.core.Msg
 import com.gusdslara.wearphone.core.Packet
 import com.gusdslara.wearphone.core.TextBuf
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.LockKind
+import com.gusdslara.wearphone.core.UnlockCode
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockResult
+import com.gusdslara.wearphone.core.UnlockState
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 import org.junit.Assert.assertEquals
@@ -55,6 +63,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -67,6 +76,7 @@ class ScreensTest {
 
     /** O que chegou ao celular, sem os pedidos de imagem. */
     private val sent = CopyOnWriteArrayList<Int>()
+    private val unlocks = CopyOnWriteArrayList<UnlockMsg>()
     private lateinit var vm: MainVm
     private var side by mutableStateOf(225)
     private var font by mutableStateOf(1f)
@@ -75,15 +85,20 @@ class ScreensTest {
         vm = MainVm(ApplicationProvider.getApplicationContext())
         vm.showTips(false)
         vm.view = View()
-        vm.client.link = object : Link {
-            override val label = "teste"
-            override fun send(type: Int, payload: ByteArray) { if (type != Msg.REQ_FRAME) sent += type }
-            override fun receive(): Packet = error("não usado")
-            override fun close() = Unit
-        }
+        vm.client.link = newLink()
         vm.client.info.value = Info(1080, 2400, true, false, false, "Celular", Feature.ALL)
         vm.client.state.value = ConnState(Status.CONNECTED)
         vm.client.frame.value = frame()
+    }
+
+    private fun newLink() = object : Link {
+        override val label = "teste"
+        override fun send(type: Int, payload: ByteArray) {
+            if (type == Msg.UNLOCK) unlocks += UnlockMsg.decode(payload)
+            if (type != Msg.REQ_FRAME) sent += type
+        }
+        override fun receive(): Packet = error("não usado")
+        override fun close() = Unit
     }
 
     private fun frame(locked: Boolean = false, on: Boolean = true) =
@@ -158,6 +173,88 @@ class ScreensTest {
     }
 
     // ---- controles ----
+
+    // ---- desbloquear ----
+
+    private fun answer(code: UnlockCode, kind: LockKind = LockKind.PIN, wait: Int = 0, id: Int = asked) {
+        rule.runOnIdle { runBlocking { vm.client.unlocks.emit(UnlockState(id, UnlockResult(code, kind, wait))) } }
+        rule.waitForIdle()
+    }
+    private val asked get() = unlocks.last().id
+    /** O relógio do Robolectric só anda quando se pede. */
+    private fun pass(ms: Long) { shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS); rule.waitForIdle() }
+    private fun waitUnlock(n: Int) = rule.waitUntil(5000) { pass(100); unlocks.size >= n }
+
+    @Test fun pinGoesOutAndRefusalComesBackToTheKeypad() {
+        vm.go(Screen.PIN)
+        show { if (vm.screen == Screen.PIN) PinScreen(vm) {} }
+        for (d in "1234") rule.onNodeWithContentDescription("$d").performClick()
+        rule.onNodeWithContentDescription("Confirmar").performClick()
+        waitUnlock(1)
+        assertEquals("1234", unlocks.single().secret)
+        assertTrue(vm.unlocking && vm.screen == Screen.REMOTE)
+        answer(UnlockCode.WORKING)
+        assertTrue(vm.unlocking)
+        answer(UnlockCode.REFUSED)
+        assertEquals(Screen.PIN, vm.screen)
+        assertTrue(!vm.unlocking)
+        rule.onNodeWithText("PIN incorreto").assertIsDisplayed()
+        // Recusado não sai de novo sozinho.
+        pass(5000)
+        assertEquals(1, unlocks.size)
+    }
+
+    @Test fun droppedLinkRepeatsTheSameRequest() {
+        vm.unlock("Ab#1")
+        waitUnlock(1)
+        answer(UnlockCode.WORKING)
+        vm.client.link = newLink()
+        waitUnlock(2)
+        assertEquals(1, unlocks.map { it.id }.distinct().size)
+        answer(UnlockCode.OPEN)
+        assertTrue(!vm.unlocking)
+    }
+
+    @Test fun phoneWithPasswordAsksForTheKeyboard() {
+        var opened = 0
+        show { PinScreen(vm) { opened++ } }
+        answer(UnlockCode.KIND, LockKind.PASSWORD, id = 0)
+        rule.onNodeWithText("Digitar senha").performClick()
+        assertEquals(1, opened)
+        rule.onNodeWithText("Usar PIN").performClick()
+        rule.onNodeWithContentDescription("5").assertIsDisplayed()
+        // Sem dígitos, a tecla de apagar leva de volta à senha.
+        rule.onNodeWithContentDescription("Usar senha").performClick()
+        rule.onNodeWithText("Digitar senha").assertIsDisplayed()
+    }
+
+    @Test fun lockoutCountsDownAndBlocksConfirming() {
+        vm.go(Screen.PIN)
+        show { PinScreen(vm) {} }
+        answer(UnlockCode.LOCKED_OUT, wait = 30, id = 0)
+        rule.onNodeWithText("Aguarde", substring = true).assertIsDisplayed()
+        rule.onNodeWithContentDescription("1").performClick()
+        rule.onNodeWithContentDescription("Confirmar").performClick()
+        assertTrue(!vm.unlocking && unlocks.isEmpty())
+    }
+
+    @Test fun oldPhoneGetsTheOldMessage() {
+        vm.client.info.value = Info(1080, 2400, true, true, false, "Celular", Feature.TEXT_EDIT)
+        vm.unlock("1234")
+        assertTrue(Msg.PIN in settled())
+        assertTrue(unlocks.isEmpty())
+    }
+
+    @Test fun unlockScreensFitTheCircle() {
+        show { PinScreen(vm) {} }
+        for (s in listOf(192, 225, 240)) for (f in listOf(1f, 1.24f)) {
+            side = s; font = f
+            rule.waitForIdle()
+            for (k in listOf("1", "3", "Usar senha", "Confirmar")) rule.onNodeWithContentDescription(k).rect().let { assertInCircle(k, it, it.height / 2) }
+        }
+        answer(UnlockCode.KIND, LockKind.PASSWORD, id = 0)
+        for (s in listOf(192, 225, 240)) { side = s; rule.waitForIdle(); rule.onNodeWithText("Usar PIN").assertIsDisplayed() }
+    }
 
     @Test fun lockedPhoneOffersOnlyUnlock() {
         vm.client.field.value = FieldInfo(true, true)

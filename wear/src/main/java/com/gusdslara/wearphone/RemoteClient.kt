@@ -31,6 +31,8 @@ import com.gusdslara.wearphone.core.SecureLink
 import com.gusdslara.wearphone.core.StreamLink
 import com.gusdslara.wearphone.core.TextEditMsg
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockState
 import com.gusdslara.wearphone.core.WearPhone
 import com.gusdslara.wearphone.core.WsClient
 import kotlinx.coroutines.CoroutineScope
@@ -96,6 +98,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val field = MutableStateFlow(FieldInfo.NONE)
     val texts = MutableSharedFlow<TextState>(extraBufferCapacity = 16)
+    val unlocks = MutableSharedFlow<UnlockState>(extraBufferCapacity = 16)
     /** Falhas da última tentativa, com termos técnicos (Ajustes, Detalhes). */
     val details = MutableStateFlow("")
     val editsText get() = Feature.has(info.value?.features ?: 0, Feature.TEXT_EDIT)
@@ -273,6 +276,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
                     Msg.TOAST -> toasts.tryEmit(Codec.readStr(p.payload))
                     Msg.APPS -> apps.value = Codec.readApps(p.payload)
                     Msg.FIELD -> field.value = FieldInfo.decode(p.payload)
+                    Msg.UNLOCK_STATE -> unlocks.tryEmit(UnlockState.decode(p.payload))
                     Msg.TEXT_STATE -> texts.tryEmit(TextState.decode(p.payload))
                 }
             }
@@ -356,6 +360,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     fun gesture(g: Gesture) = sendAsync(Msg.GESTURE, g.encode())
     fun action(a: Int) = sendAsync(Msg.ACTION, Codec.int(a))
     fun pin(digits: String, submit: Boolean = true) = sendAsync(Msg.PIN, Codec.pin(digits, submit))
+    fun unlock(m: UnlockMsg) = sendAsync(Msg.UNLOCK, m.encode())
     fun text(s: String) = sendAsync(Msg.TEXT, Codec.str(s))
     fun watchText(on: Boolean) = sendAsync(Msg.TEXT_GET, Codec.bool(on))
     fun editText(e: TextEditMsg) = sendAsync(Msg.TEXT_EDIT, e.encode())

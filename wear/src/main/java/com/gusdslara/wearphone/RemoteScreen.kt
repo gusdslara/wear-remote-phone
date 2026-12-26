@@ -489,7 +489,7 @@ private fun BoxScope.StateLayer(vm: MainVm, st: ConnState, frame: ViewFrame?, wr
         }
         st.status == Status.CONNECTED && frame?.screenOn == false -> StateCard(hold, Lucide.Sun, "Tela do celular apagada") {
             IconLabel(Lucide.Sun, "Acordar", true) { client.action(Act.WAKE) }
-            if (frame.locked) IconLabel(Lucide.LockOpen, "PIN") { vm.go(Screen.PIN) }
+            if (frame.locked) IconLabel(Lucide.LockOpen, "Desbloquear") { vm.go(Screen.PIN) }
         }
         else -> Box(hold.background(Tok.bg)) {
             Waiting(if (st.status == Status.CONNECTED) "Carregando a tela…" else st.message ?: "Conectando…")
