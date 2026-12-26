@@ -506,9 +506,9 @@ class TextTest {
         assertEquals(340, c.after(true))
     }
 
-    @Test fun backoffGivesUpAndRestarts() {
+    @Test fun backoffGrowsStaysAndRestarts() {
         val k = Backoff()
-        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 15000L, null), List(6) { k.next() })
+        assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 15000L, 15000L), List(6) { k.next() })
         k.reset()
         assertEquals(1000L, k.next())
     }

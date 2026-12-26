@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import com.gusdslara.wearphone.core.RelayProblem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +58,28 @@ class ConnStateTest {
     @Test fun disconnectedWatchDoesNotKeepTrying() {
         assertEquals(setOf(Cause.FORGOTTEN, Cause.REVOKED, Cause.SERVICE_OFF), Cause.entries.filter(::needsPerson).toSet())
         assertEquals(Cause.REVOKED, mostUseful(listOf(Cause.NOT_FOUND, Cause.REVOKED, Cause.SERVICE_OFF)))
+    }
+
+    @Test fun droppedConnectionKeepsTryingWhileTheAppIsOpen() {
+        for (m in ConnMode.entries) {
+            for (c in listOf(Cause.NETWORK, Cause.NOT_FOUND, Cause.PHONE_AWAY, Cause.SERVER_DOWN, Cause.BUSY, Cause.SERVICE_OFF)) {
+                assertFalse("$c em $m", givesUp(c, m, worked = true))
+                assertTrue(givesUp(c, m, worked = false))
+            }
+            assertTrue(givesUp(Cause.REVOKED, m, worked = true))
+        }
+        // Sem senha, o Automático ainda espera o Wi‑Fi voltar; o Remoto depende da pessoa.
+        assertFalse(givesUp(Cause.PASSWORD_MISSING, ConnMode.AUTO, worked = true))
+        assertTrue(givesUp(Cause.PASSWORD_WRONG, ConnMode.REMOTE, worked = true))
+    }
+
+    @Test fun eachRemoteFailureHasItsOwnMessage() {
+        val causes = RelayProblem.entries.map(::causeOf)
+        assertEquals(causes.size, causes.map { it.text }.toSet().size)
+        assertFalse(Cause.NOT_FOUND in causes)
+        // O motivo do acesso de longe vence o genérico do Wi‑Fi, que falha primeiro no Automático.
+        assertEquals(Cause.PASSWORD_WRONG, mostUseful(listOf(Cause.NOT_FOUND, Cause.PASSWORD_WRONG)))
+        assertEquals(Cause.NOT_FOUND, mostUseful(listOf(Cause.NOT_FOUND, Cause.NETWORK)))
     }
 
     @Test fun messagesHaveNoJargon() {

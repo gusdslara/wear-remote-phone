@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.util.Log
 import com.gusdslara.wearphone.core.Codec
+import com.gusdslara.wearphone.core.Deadlines
 import com.gusdslara.wearphone.core.Feature
 import com.gusdslara.wearphone.core.FieldInfo
 import com.gusdslara.wearphone.core.Frame
@@ -45,6 +46,9 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         if (svc.prefs.revoked) { svc.sessions.remove(this); return close() }
         PhoneState.addSession(link.label)
         svc.control.holdAwake()
+        svc.holdCpu(true)
+        // O relógio manda PING a cada 5 s: mudo por mais que isso, a conexão já não existe.
+        val watchdog = Deadlines.watch(link, SILENCE)
         val sender = thread(name = "wearphone-send") { sendLoop() }
         try {
             sendInfo()
@@ -86,11 +90,13 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         } catch (t: Throwable) {
             Log.i(TAG, "sessão encerrada (${link.label}): ${t.message}")
         } finally {
+            watchdog.close()
             close()
             sender.interrupt()
             svc.sessions.remove(this)
             PhoneState.removeSession(link.label)
             if (svc.sessions.isEmpty()) svc.control.releaseAwake()
+            svc.holdCpu(false)
         }
     }
 
@@ -167,5 +173,8 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         )
     }
 
-    companion object { private const val TAG = "WearPhoneSession" }
+    companion object {
+        private const val TAG = "WearPhoneSession"
+        private const val SILENCE = 16_000L
+    }
 }

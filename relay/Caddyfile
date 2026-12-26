@@ -1,3 +1,4 @@
+# Domínio só do relay.
 {$RELAY_DOMAIN} {
-	reverse_proxy 127.0.0.1:8787
+	reverse_proxy wearphone-relay:8787
 }

@@ -6,13 +6,14 @@ import com.gusdslara.wearphone.core.Handshake
 import com.gusdslara.wearphone.core.WearPhone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.UUID
 
 /** Estado observável pela tela de configuração do celular. */
 object PhoneState {
     val serviceOn = MutableStateFlow(false)
     val sessions = MutableStateFlow<List<String>>(emptyList())
     val lanAddress = MutableStateFlow<String?>(null)
-    val relayStatus = MutableStateFlow<String?>(null)
+    val relay = MutableStateFlow(RelayStatus.OFF)
     val fluid = MutableStateFlow(false)
     val revoked = MutableStateFlow(false)
 
@@ -48,11 +49,18 @@ class PhonePrefs(ctx: Context) {
 
     /** Segredo de 256 bits usado para autenticar/criptografar o Wi‑Fi e o relay E2EE. */
     val secret: ByteArray
-        get() {
+        // Um fio por vez: dois criando ao mesmo tempo publicariam uma chave e usariam outra.
+        get() = synchronized(PhonePrefs::class.java) {
             sp.getString("secret", null)?.let { return Base64.decode(it, Base64.NO_WRAP) }
             val s = Handshake.newSecret()
-            sp.edit().putString("secret", Base64.encodeToString(s, Base64.NO_WRAP)).apply()
-            return s
+            sp.edit().putString("secret", Base64.encodeToString(s, Base64.NO_WRAP)).commit()
+            s
+        }
+
+    /** Sorteado na instalação: reconhece este aparelho no servidor quando ele troca de rede. */
+    val deviceId: String
+        get() = synchronized(PhonePrefs::class.java) {
+            sp.getString("deviceId", null) ?: UUID.randomUUID().toString().also { sp.edit().putString("deviceId", it).commit() }
         }
 
     /** Relógio desconectado pela pessoa: nada conecta até ela permitir de novo neste celular. */

@@ -3,6 +3,7 @@ package com.gusdslara.wearphone
 import android.content.Context
 import android.util.Base64
 import com.gusdslara.wearphone.core.WearPhone
+import java.util.UUID
 
 class WearPrefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("wearphone", Context.MODE_PRIVATE)
@@ -52,6 +53,10 @@ class WearPrefs(ctx: Context) {
     }
 
     fun pairAgain() { sp.edit().putBoolean("forgotten", false).commit() }
+
+    /** Sorteado na instalação: reconhece este relógio no servidor quando ele troca de rede. */
+    val deviceId: String
+        get() = sp.getString("deviceId", null) ?: UUID.randomUUID().toString().also { sp.edit().putString("deviceId", it).commit() }
 
     var cachedSecret: ByteArray?
         get() = sp.getString("cachedSecret", null)?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }

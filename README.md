@@ -31,11 +31,14 @@ Pronto. No relógio, abra **Wear Remote Phone**: ele conecta sozinho (modo **Aut
 ## Conexão
 
 - **Automático** (padrão):
-  - Se o celular estiver próximo via Bluetooth: tenta **Wi‑Fi LAN** (timeout curto de 3 s) → **Bluetooth** → **Remoto (relay E2EE)**.
+  - Se o celular estiver próximo via Bluetooth: tenta **Wi‑Fi LAN** (prazo curto) → **Bluetooth** → **Remoto (relay E2EE)**.
   - Se o celular estiver longe (sem nó próximo): tenta **Wi‑Fi LAN** → vai direto para **Remoto (relay E2EE)**.
 - **Wi‑Fi LAN**: TCP direto na porta `47800`. O celular publica IP, porta e um segredo de 256 bits pelo Data Layer. Usa handshake HMAC mútuo e AES‑256‑GCM em cada pacote.
 - **Bluetooth**: canal do Wear Data Layer (`ChannelClient`). Funciona quando o relógio está pareado por perto, com criptografia do próprio Wear OS.
-- **Remoto**: conexão pela internet (LTE do relógio ou qualquer Wi‑Fi) usando WebSocket + criptografia ponta a ponta (veja abaixo).
+- **Remoto**: conexão pela internet (LTE do relógio ou qualquer Wi‑Fi) usando WebSocket + criptografia ponta a ponta (veja abaixo). Precisa da senha do servidor, digitada uma vez no celular.
+
+Se a conexão cair ou não abrir, o relógio tenta de novo sozinho enquanto o app estiver aberto. Um par que some
+sem avisar é percebido em até 12 s no relógio e 16 s no celular.
 
 Troque em Ações › Ajustes no relógio.
 
@@ -45,26 +48,16 @@ Quando o relógio está longe do celular (por exemplo, o relógio no Wi‑Fi do 
 
 - **Criptografia ponta a ponta (E2EE)**: o segredo de 256 bits gerado no celular é enviado ao relógio via Data Layer e salvo em cache local (`WearPrefs`) no primeiro pareamento perto do celular — assim o relógio continua conectando mesmo completamente longe do alcance Bluetooth.
 - **Sala anônima**: o identificador da sala (`room`) é derivado com `SHA-256("wearphone-room:" || secret)` — o relay nunca vê o segredo nem a chave de sessão.
+- **Senha obrigatória**: o servidor só aceita quem manda a senha, no cabeçalho `Authorization` (nunca na URL). Ela não vem no app nem está no repositório: digite em **Acesso de longe** no celular, e o relógio a recebe pelo Data Layer quando está perto.
+- **Um relógio por vez**: outro relógio com a mesma chave recebe "Outro relógio está usando o celular" em vez de derrubar quem está em uso. O mesmo relógio, ao trocar de rede, retoma o lugar na hora.
+- **Celular parado**: o Android corta a rede de apps em segundo plano no modo Soneca. Toque em **Permitir com o celular parado** para o relógio alcançar o celular também nessa hora.
 - **Autenticação e sigilo**: mesmo sobre `ws://` ou por um servidor compartilhado, todo o tráfego passa pelo handshake mútuo HMAC-SHA256 (`Handshake`) e pacotes cifrados em AES‑256‑GCM (`SecureLink`).
 - **Desconectar o relógio**: no celular, **Desconectar relógio**; no relógio, Ajustes › **Desconectar**. O celular troca a chave, derruba as conexões e recusa Wi‑Fi, Bluetooth e relay até alguém tocar em **Permitir de novo** nele. Pelo relógio sem conexão, só a chave do relógio é apagada: desconecte também no celular.
-- **Configuração no celular**: em **Acesso de longe**, você pode ligar/desligar o relay. Em **Avançado**, usar o padrão (`wss://projetos.gustavolara.pro/wearphone/ws`) ou informar a URL e o token opcional da sua própria instância.
+- **Configuração no celular**: em **Acesso de longe**, você liga ou desliga, digita a senha e vê a situação (pronto, falta a senha, senha errada, servidor fora do ar). Em **Avançado**, informe o endereço da sua própria instância; o padrão é `wss://projetos.gustavolara.pro/wearphone/ws`.
 
 ### Self-hosting do relay
 
-Você pode hospedar o relay por conta própria usando o diretório [`relay/`](relay/README.md) (Node.js 24+, Docker Compose + Caddy) ou habilitando o endpoint `/wearphone/ws` integrado no `project-otg`:
-
-```bash
-cd relay
-docker compose up -d --build
-```
-
-Com token de acesso opcional (`WEARPHONE_TOKEN_HASH` = SHA-256 hex do token configurado no celular):
-
-```bash
-WEARPHONE_TOKEN_HASH="<sha256-hex>" docker compose up -d --build
-```
-
-Para mais detalhes (variáveis de ambiente, geração de token e `Caddyfile`), veja [`relay/README.md`](relay/README.md).
+Você pode hospedar o relay por conta própria usando o diretório [`relay/`](relay/README.md) (Node.js 24+, Docker Compose + Caddy). Ele não inicia sem senha. Passo a passo em [`relay/README.md`](relay/README.md).
 
 ## Uso no relógio
 

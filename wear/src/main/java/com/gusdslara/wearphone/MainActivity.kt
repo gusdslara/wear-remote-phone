@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
         KeyboardActivity.model = vm.text
         vm.round = resources.configuration.isScreenRound
         if (BuildConfig.DEBUG) {
-            intent.getStringExtra("endpoint")?.let { vm.prefs.debugEndpoint = it; vm.prefs.mode = ConnMode.WIFI }
+            intent.getStringExtra("endpoint")?.let { vm.prefs.debugEndpoint = it; vm.prefs.mode = ConnMode.valueOf(intent.getStringExtra("mode") ?: "WIFI") }
             vm.client.debugEndpoint = vm.prefs.debugEndpoint
         }
         setContent {
