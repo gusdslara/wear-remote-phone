@@ -193,7 +193,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     /** Abertura nova: a tela de antes já não é a do celular. */
     private fun forgetImage() { frame.value = null; base.value = null }
 
-    /** Conecta e, se a conexão cair depois de ter funcionado, tenta de novo sozinho por cerca de 30 s. */
+    /** Conecta e, se a conexão cair depois de ter funcionado, tenta de novo sozinho enquanto o app estiver aberto. */
     private suspend fun run() {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val cb = object : ConnectivityManager.NetworkCallback() {
