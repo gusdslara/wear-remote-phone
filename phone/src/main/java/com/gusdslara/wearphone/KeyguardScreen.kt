@@ -53,7 +53,10 @@ class KeyguardScreen(
         val a = anchor ?: return Look(LockKind.NONE)
         val e = entry
         if (e != null && e != a && !e.fresh()) { forget(); return Look(LockKind.NONE) }
-        if (now() - readAt > 250) { message = texts(); readAt = now() }
+        if (now() - readAt > 250) {
+            message = texts()
+            readAt = now()
+        }
         val r = Rect().also { a.getBoundsInScreen(it) }
         var place = r.hashCode()
         keys['5']?.let { if (it.refresh()) { it.getBoundsInScreen(r); place = place * 31 + r.hashCode() } }
@@ -112,7 +115,17 @@ class KeyguardScreen(
         }
         if (pin != null) return // teclado ainda montando
         if (field != null && field.isEditable) { use(LockKind.PASSWORD, field); return }
-        use(LockKind.PATTERN, all.firstOrNull { idOf(it).contains("pattern", true) && it.className?.contains("Pattern") == true }, field = false)
+        if (use(LockKind.PATTERN, all.firstOrNull { idOf(it).contains("pattern", true) && it.className?.contains("Pattern") == true }, field = false)) return
+        closeNotice(all)
+    }
+
+    /**
+     * Depois de vários erros o sistema põe um aviso por cima ("Tente novamente em 30 segundos"), que esconde a tela de
+     * bloqueio da acessibilidade e fica lá até alguém tocar em OK. Fechado, a tela de baixo mostra a contagem de verdade.
+     */
+    private fun closeNotice(all: List<AccessibilityNodeInfo>) {
+        val text = all.firstOrNull { it.viewIdResourceName == "android:id/message" }?.text?.toString() ?: return
+        if (LockText.wait(text) > 0 || LockText.rejected(text)) all.firstOrNull { it.viewIdResourceName in NOTICE_OK }?.let(::click)
     }
 
     private fun idOf(n: AccessibilityNodeInfo) = n.viewIdResourceName?.substringAfter(":id/") ?: ""
@@ -143,6 +156,7 @@ class KeyguardScreen(
     }
 
     private fun texts(): String {
+        if (Build.VERSION.SDK_INT >= 33) svc.clearCache()
         val a = area?.takeIf { it.refresh() } ?: return ""
         return nodes(listOf(a)).filter { it != entry && it.text != null && !it.isClickable && it.text.length > 1 }.joinToString(" ") { it.text }
     }
@@ -232,6 +246,8 @@ class KeyguardScreen(
     }
 
     private companion object {
+        /** O AOSP usa o botão neutro (button3); outros usam o principal. */
+        val NOTICE_OK = setOf("android:id/button1", "android:id/button3")
         val SIM_IDS = listOf("simPinEntry", "pukEntry", "simPukEntry")
         val AREA_IDS = listOf("security_container", "bouncer", "keyguard_pin_view", "keyguard_password_view", "keyguard_pattern_view", "security_view")
         val ENTER = setOf("ok", "enter", "entrar", "confirmar", "concluído", "concluido", "concluir", "done", "desbloquear", "inserir", "intro", "aceptar", "listo", "go", "ir")
