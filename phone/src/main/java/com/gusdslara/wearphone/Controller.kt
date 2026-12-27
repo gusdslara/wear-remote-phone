@@ -208,7 +208,7 @@ class Controller(private val svc: WearPhoneService) {
 
     /** A tela de bloqueio apaga em poucos segundos, e apagar limpa o que já foi digitado. */
     @Suppress("DEPRECATION")
-    private fun keepOn() = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "wearphone:unlock").apply { setReferenceCounted(false); acquire(45_000) }
+    private fun keepOn() = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "wearphone:unlock").apply { setReferenceCounted(false); acquire(65_000) }
 
     // ---------- texto ----------
 

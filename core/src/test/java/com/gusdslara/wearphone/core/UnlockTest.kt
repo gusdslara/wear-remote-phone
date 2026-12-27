@@ -64,7 +64,10 @@ private class FakePhone(val kind: LockKind, val secret: String) : LockScreen {
     override fun screenOn() = on
     override fun wake() { on = true }
     override fun showEntry() { shows++; if (showWorks) open() }
-    override fun swipeUp() { if (swipeWorks) open() }
+    override fun swipeUp() {
+        // Visto no emulador: o gesto por cima da tela que está abrindo a fecha.
+        if (openAt != Long.MAX_VALUE) openAt = Long.MAX_VALUE else if (swipeWorks) open()
+    }
     private var stillAt = 0L
     private fun open() { if (!bouncer && openAt == Long.MAX_VALUE) { openAt = t + openDelay; stillAt = openAt + animating } }
     override fun look(): Look {
@@ -107,6 +110,7 @@ class UnlockTest {
 
     @Test fun screenOffAndMovingKeypad() = opensOnce(pin { on = false; animating = 900 })
     @Test fun entryScreenThatNeedsTheSwipe() = opensOnce(pin { showWorks = false })
+    @Test fun slowEntryScreenIsNotClosedByTheSwipe() = opensOnce(pin { openDelay = 4000 })
     @Test fun leftoversAreErased() = opensOnce(pin { bouncer = true; field = "77" })
     @Test fun swallowedDigitIsPressedAgain() = opensOnce(pin { swallow = setOf(0, 2, 5) })
     @Test fun lateDigitsAreNotDoubled() = opensOnce(pin { lag = 400 })
@@ -115,7 +119,7 @@ class UnlockTest {
     @Test fun keypadRebuiltHalfway() = opensOnce(pin { wipeAtPress = 2 })
     @Test fun screenThatGoesOffHalfway() = opensOnce(pin { sleepAtPress = 2 })
     @Test fun deadEnterIsPressedAgain() = opensOnce(pin { deadEnters = 1 })
-    @Test fun slowCheckIsNotARefusal() = opensOnce(pin { checking = 6000 })
+    @Test fun slowCheckIsNotARefusal() { for (ms in longArrayOf(6000, 15_000)) opensOnce(pin { checking = ms }) }
     @Test fun phoneThatConfirmsAlone() = opensOnce(pin("123456") { autoConfirm = true })
     @Test fun phoneThatConfirmsAloneAndHasNoEnter() = opensOnce(pin("123456") { autoConfirm = true; hasEnter = false })
     @Test fun keypadThatDoesNotCount() = opensOnce(pin { countable = false })
@@ -219,8 +223,8 @@ class UnlockTest {
     @Test fun requestExpiresAndForgetsTheSecret() {
         val c = UnlockCall { 5 }
         c.start("1234", 0)
-        assertFalse(c.expired(44_000))
-        assertTrue(c.expired(45_000))
+        assertFalse(c.expired(64_000))
+        assertTrue(c.expired(65_000))
         assertNull(c.pending)
     }
 

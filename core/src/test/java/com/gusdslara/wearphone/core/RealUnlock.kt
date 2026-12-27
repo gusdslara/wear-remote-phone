@@ -9,9 +9,9 @@ import kotlin.random.Random
 
 /**
  * Bateria de desbloqueio num aparelho de verdade ou emulador, pelo protocolo do relógio (Wi‑Fi via adb forward).
- * Não roda com os testes: é um main, ligado por variáveis de ambiente. Ver README, "Provar o desbloqueio".
+ * Não roda com os testes: é um main, ligado por variáveis de ambiente. Ver README, "Bateria da tela de bloqueio".
  *   WP_ADB, WP_SERIAL, WP_PORT, WP_SECRET (base64, do app de debug), WP_SET (set-pin | set-password), WP_OLD=1 (PIN antigo)
- *   argumentos: certa errada rodadas [cenários separados por vírgula]
+ *   argumentos: certa errada rodadas [cenários separados por vírgula], ou só um segredo para um pedido avulso
  */
 object RealUnlock {
     private val adb = System.getenv("WP_ADB")
@@ -31,7 +31,10 @@ object RealUnlock {
     private fun locked() = "deviceLocked=1" in sh("dumpsys trust | grep deviceLocked")
 
     private fun connect() {
-        val s = Socket("127.0.0.1", System.getenv("WP_PORT").toInt()).apply { tcpNoDelay = true }
+        // Refeito a cada conexão: outro uso do adb na mesma máquina pode ter apagado o encaminhamento.
+        val port = System.getenv("WP_PORT")
+        ProcessBuilder(adb, "-s", serial, "forward", "tcp:$port", "tcp:47800").start().waitFor()
+        val s = Socket("127.0.0.1", port.toInt()).apply { tcpNoDelay = true }
         val key = Handshake.client(s.getInputStream(), s.getOutputStream(), Base64.getDecoder().decode(System.getenv("WP_SECRET")))
         val l = SecureLink(s.getInputStream(), s.getOutputStream(), "teste", key, false) { s.close() }
         link = l
@@ -57,7 +60,7 @@ object RealUnlock {
             return "tempo"
         }
         link.send(Msg.UNLOCK, UnlockMsg(id, secret).encode())
-        val end = System.currentTimeMillis() + 45_000
+        val end = System.currentTimeMillis() + 65_000
         while (System.currentTimeMillis() < end) {
             val s = states.poll(1, TimeUnit.SECONDS) ?: continue
             if (s.id == id && s.result.code != UnlockCode.WORKING) return s.result.run { if (wait > 0) "$code ${wait}s" else "$code" }
@@ -66,6 +69,8 @@ object RealUnlock {
     }
 
     @JvmStatic fun main(a: Array<String>) {
+        // Um segredo só: um pedido, a resposta e o estado do sistema. Para padrão, espera imposta etc.
+        if (a.size == 1) { connect(); val said = ask(a[0], Random.nextInt(1, Int.MAX_VALUE)); println("$said aberto=${!locked()}"); System.exit(0) }
         val (good, wrong) = a
         val all = a.getOrNull(3)?.split(',') ?: listOf("apagada", "acesa", "sobras", "telaPin", "errado", "queda", "padrao")
         connect()

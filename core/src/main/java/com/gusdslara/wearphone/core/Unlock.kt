@@ -84,7 +84,7 @@ interface LockScreen {
  *   mais paciência;
  * - pode recomeçar à vontade enquanto nada foi confirmado. Depois disso, nunca digita de novo.
  */
-class Unlocker(private val s: LockScreen, private val limitMs: Long = 30_000) {
+class Unlocker(private val s: LockScreen, private val limitMs: Long = 35_000) {
     private var end = 0L
     /** Alguma leitura já contou caracteres: a tela sabe contar, então toda contagem vale. */
     private var counts = false
@@ -144,7 +144,7 @@ class Unlocker(private val s: LockScreen, private val limitMs: Long = 30_000) {
 
     /** Espera a tela de digitação aparecer, parar de se mexer e aceitar toques. */
     private fun open(): Look {
-        var asked = Long.MIN_VALUE / 2
+        var next = Long.MIN_VALUE
         var asks = 0
         var last: Look? = null
         var since = 0L
@@ -153,16 +153,18 @@ class Unlocker(private val s: LockScreen, private val limitMs: Long = 30_000) {
             if (!s.screenOn()) {
                 s.wake()
                 last = null
-                asked = Long.MIN_VALUE / 2
+                next = Long.MIN_VALUE
                 s.sleep(100)
                 continue
             }
             val l = look()
             if (l.kind == LockKind.NONE) {
                 last = null
-                if (s.now() - asked >= ASK_EVERY) {
-                    if (asks++ % 2 == 0) s.showEntry() else s.swipeUp()
-                    asked = s.now()
+                if (s.now() >= next) {
+                    // O gesto que chega com a tela de digitação já abrindo a fecha: ele espera bem mais que o pedido.
+                    val ask = asks++ % 2 == 0
+                    if (ask) s.showEntry() else s.swipeUp()
+                    next = s.now() + if (ask) SHOW_WAIT else SWIPE_WAIT
                 }
                 s.sleep(80)
                 continue
@@ -306,13 +308,15 @@ class Unlocker(private val s: LockScreen, private val limitMs: Long = 30_000) {
     private companion object {
         const val TRIES = 5
         const val MIN_PIN = 4
-        const val ASK_EVERY = 2000L
+        const val SHOW_WAIT = 6000L
+        const val SWIPE_WAIT = 2500L
         const val STILL = 150L
         const val BUSY = 5000L
         const val KEY_WAIT = 900L
         const val KEY_WAIT_MAX = 4000L
         const val BLIND_ERASE = 17
-        const val ANSWER = 12_000L
+        /** Longo de propósito: celular recém-ligado levou 11 s para conferir um PIN certo. */
+        const val ANSWER = 20_000L
         const val RECONFIRM = 1800L
         const val REFUSED_SEEN = 700L
         const val REFUSED_SILENT = 2500L
@@ -398,5 +402,6 @@ class UnlockCall(private val ids: () -> Int) {
 
     fun drop() { pending = null }
 
-    private companion object { const val LIMIT = 45_000L; const val EVERY = 2000L }
+    /** O prazo cobre o pior caso do celular: 35 s para digitar, 20 s para conferir e 5 s para a tela sair. */
+    private companion object { const val LIMIT = 65_000L; const val EVERY = 2000L }
 }
