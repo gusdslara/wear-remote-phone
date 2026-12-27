@@ -20,9 +20,16 @@ class WearPrefs(ctx: Context) {
         get() = sp.getString("debugEndpoint", null)
         set(v) = sp.edit().putString("debugEndpoint", v).apply()
 
-    var tipsSeen: Boolean
-        get() = sp.getBoolean("tips", false)
-        set(v) = sp.edit().putBoolean("tips", v).apply()
+    /** Quem vem da 3.0.0 já viu as dicas de toque e de zoom; a dos menus é nova. */
+    var tipsSeen: Set<Tip>
+        get() = sp.getStringSet("tipsSeen", null)?.mapNotNull { n -> Tip.entries.find { it.name == n } }?.toSet()
+            ?: if (sp.getBoolean("tips", false)) setOf(Tip.TOUCH, Tip.ZOOM) else emptySet()
+        set(v) = sp.edit().putStringSet("tipsSeen", v.map { it.name }.toSet()).apply()
+
+    /** Quantas vezes já se lembrou, com zoom, de onde fica o Escrever. */
+    var writeHints: Int
+        get() = sp.getInt("writeHints", 0)
+        set(v) = sp.edit().putInt("writeHints", v).apply()
 
     /** Modo de visualização da última vez. */
     var view: View

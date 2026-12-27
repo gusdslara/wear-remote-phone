@@ -18,26 +18,22 @@ sealed interface Touch {
     data object PinchStart : Touch
     data class Pinch(val fromX: Float, val fromY: Float, val toX: Float, val toY: Float, val scale: Float) : Touch
     data object PinchEnd : Touch
-    /** 0..1 do gesto de voltar pela borda; 0 = cancelado. */
-    data class EdgeProgress(val f: Float) : Touch
-    data object EdgeBack : Touch
-    data object OpenMenu : Touch
-    data object HandleTap : Touch
+    /** Arrasto que saiu da borda e puxa um menu: [f] é quanto dele aparece; [ready], se soltar agora abre. */
+    data class Edge(val side: Side, val f: Float, val ready: Boolean) : Touch
+    data class EdgeEnd(val side: Side, val open: Boolean) : Touch
 }
 
 /**
- * Transforma dedos em intenções. Regra de ouro: com dois dedos na tela, nada vai para o celular até todos subirem.
+ * Transforma dedos em intenções. Regras de ouro: todo toque simples é do celular, em qualquer ponto da tela; e com dois
+ * dedos, nada vai para o celular até todos subirem.
  * Classe pura: recebe o tempo de fora ([onTimeout] vence o toque longo em [deadline]).
  */
-class TouchTracker(private val w: Float, private val h: Float, dp: Float, private val slop: Float) {
-    private enum class S { IDLE, PRESS, SCROLL, PAN, EDGE, BASE, PINCH, DEAD }
+class TouchTracker(w: Float, h: Float, dp: Float, private val slop: Float, round: Boolean = true) {
+    private enum class S { IDLE, PRESS, SCROLL, PAN, EDGE, PINCH, DEAD }
 
-    private val edgeZone = 20 * dp
-    private val edgeFire = 48 * dp
-    private val baseZone = 24 * dp
-    private val baseHalf = 40 * dp
-    private val menuFire = 32 * dp
-    private val handleHalf = 24 * dp
+    private val edge = EdgeSwipe(w, h, dp, round)
+    /** Borda em que o dedo desceu, se foi numa delas. */
+    private var side: Side? = null
 
     private var s = S.IDLE
     private var start = Pt(0, 0f, 0f)
@@ -75,22 +71,21 @@ class TouchTracker(private val w: Float, private val h: Float, dp: Float, privat
         when (s) {
             S.IDLE -> {
                 s = S.PRESS; start = p; last = p; t0 = t
+                side = edge.sideAt(p.x, p.y)
                 points.clear(); times.clear(); add(t, p)
             }
             S.PRESS -> {
                 add(t, p)
                 val dx = p.x - start.x; val dy = p.y - start.y
                 if (hypot(dx, dy) <= slop) return
-                val base = start.y > h - baseZone && abs(start.x - w / 2) <= baseHalf
+                val from = side?.takeIf { edge.claims(it, dx, dy) }
                 s = when {
-                    start.x < edgeZone && dx > abs(dy) -> S.EDGE
-                    base && -dy > abs(dx) -> S.BASE
+                    from != null -> S.EDGE
                     pan -> S.PAN
                     else -> S.SCROLL
                 }
                 when (s) {
-                    S.EDGE -> edge(p, out)
-                    S.BASE -> base(p, out)
+                    S.EDGE -> { edge.begin(from!!, t0, start.x); pull(t, p, from, out) }
                     S.PAN -> out += Touch.Pan(dx, dy)
                     S.SCROLL -> points.forEach { out += Touch.Trail(it.x, it.y) }
                     else -> Unit
@@ -99,20 +94,15 @@ class TouchTracker(private val w: Float, private val h: Float, dp: Float, privat
             }
             S.SCROLL -> { add(t, p); out += Touch.Trail(p.x, p.y); last = p }
             S.PAN -> { out += Touch.Pan(p.x - last.x, p.y - last.y); last = p }
-            S.EDGE -> { edge(p, out); last = p }
-            S.BASE -> base(p, out)
+            S.EDGE -> { side?.let { pull(t, p, it, out) }; last = p }
             S.PINCH -> pair = null // sobrou um dedo: a vista fica parada até soltar
             S.DEAD -> Unit
         }
     }
 
-    private fun edge(p: Pt, out: MutableList<Touch>) {
-        val f = ((p.x - start.x) / edgeFire).coerceIn(0f, 1f)
-        if (f >= 1f) { s = S.DEAD; out += Touch.EdgeBack } else out += Touch.EdgeProgress(f)
-    }
-
-    private fun base(p: Pt, out: MutableList<Touch>) {
-        if (start.y - p.y >= menuFire) { s = S.DEAD; out += Touch.OpenMenu }
+    private fun pull(t: Long, p: Pt, from: Side, out: MutableList<Touch>) {
+        edge.move(t, p.x)
+        out += Touch.Edge(from, edge.shown, edge.ready)
     }
 
     private fun pinch(down: List<Pt>, out: MutableList<Touch>) {
@@ -131,15 +121,14 @@ class TouchTracker(private val w: Float, private val h: Float, dp: Float, privat
     private fun finish(t: Long, out: MutableList<Touch>) {
         when (s) {
             S.PRESS -> when {
-                start.y > h - baseZone && abs(start.x - w / 2) <= handleHalf -> out += Touch.HandleTap
                 t - t0 >= LONG_MS -> out += Touch.LongPress(start.x, start.y)
                 hypot(last.x - start.x, last.y - start.y) <= slop -> out += Touch.Tap(start.x, start.y)
             }
             S.SCROLL -> out += Touch.Swipe(points.toList(), times.map { it - t0 })
             S.PAN -> out += Touch.PanEnd
-            S.EDGE -> out += Touch.EdgeProgress(0f)
+            S.EDGE -> side?.let { out += Touch.EdgeEnd(it, edge.opens(t)) }
             S.PINCH -> out += Touch.PinchEnd
-            S.IDLE, S.BASE, S.DEAD -> Unit
+            S.IDLE, S.DEAD -> Unit
         }
         s = S.IDLE
         pair = null
@@ -158,28 +147,37 @@ class TouchTracker(private val w: Float, private val h: Float, dp: Float, privat
 }
 
 /**
- * Conta os dedos antes dos botões, que ficam por cima da imagem. Com o segundo dedo, o botão apertado é cancelado e o
- * gesto vira pinça; um dedo sozinho sobre um botão é só do botão.
+ * Vê os dedos antes dos botões dos avisos (tela apagada, sem conexão, dicas). Um dedo sozinho sobre um botão é só do
+ * botão, a menos que vire o arrasto que puxa um menu; com o segundo dedo, o gesto é pinça e o botão é cancelado.
  */
 class TouchRouter(private val tracker: TouchTracker) {
-    private var many = false
+    private var ours = false
     private var onButton = false
 
-    fun cancel() { many = false; onButton = false; tracker.cancel() }
+    /** Quando o toque longo vence. Segurar um botão não é toque longo no celular. */
+    val deadline: Long? get() = if (onButton) null else tracker.deadline
+
+    fun onTimeout(t: Long) = tracker.onTimeout(t)
+
+    fun cancel() { ours = false; onButton = false; tracker.cancel() }
 
     /** Antes dos botões. true: tirar o evento deles. Vale até todos os dedos subirem. */
     fun claims(down: Int): Boolean {
-        if (down >= 2) many = true
-        return many.also { if (down == 0) many = false }
+        if (down >= 2) ours = true
+        return ours.also { if (down == 0) ours = false }
     }
 
     /** Depois dos botões. [taken]: um deles ficou com o dedo que acabou de descer. */
     fun onEvent(t: Long, down: List<Pt>, taken: Boolean, pan: Boolean): List<Touch> {
         if (down.size >= 2) onButton = false
         else if (down.size == 1 && taken) onButton = true
-        if (!onButton) return tracker.onEvent(t, down, pan)
+        val out = tracker.onEvent(t, down, pan)
+        if (!onButton) return out
         if (down.isEmpty()) onButton = false
-        return emptyList()
+        if (out.none { it is Touch.Edge }) return emptyList()
+        onButton = false
+        ours = true
+        return out
     }
 }
 

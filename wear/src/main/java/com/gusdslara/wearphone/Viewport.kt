@@ -57,6 +57,23 @@ class Geo(
         return if (u in 0f..1f && v in 0f..1f) u to v else null
     }
 
+    /** Está na imagem ou colado nela: [slack] perdoa a mira num arrasto que nasce na borda da tela do celular. */
+    fun near(x: Float, y: Float, slack: Float) = x >= x(0f) - slack && x <= x(1f) + slack && y >= y(0f) - slack && y <= y(1f) + slack
+
+    /**
+     * Centro de um atalho de 48dp na sobra preta em volta da imagem: aos lados com o celular em pé, embaixo com ele
+     * deitado. null se ele encostaria na imagem, onde todo toque é do celular.
+     */
+    fun margin(side: Side, dp: Float): Pair<Float, Float>? {
+        val half = 24 * dp
+        val clear = half + 4 * dp
+        val out = half + 4 * dp
+        val sideX = if (side == Side.LEFT) out else w - out
+        if (if (side == Side.LEFT) sideX + clear <= x(0f) else sideX - clear >= x(1f)) return sideX to h / 2
+        val low = h - half - 6 * dp
+        return if (low - clear >= y(1f)) (w / 2 - side.inward * (half + 4 * dp)) to low else null
+    }
+
     fun pan(dx: Float, dy: Float) = view.copy(cu = cu - dx / (sw * s), cv = cv - dy / (sh * s))
 
     /** Zoom ancorado: o ponto que estava em (fromX, fromY) vai para (toX, toY). */

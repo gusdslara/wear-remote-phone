@@ -36,8 +36,11 @@ import kotlinx.coroutines.launch
 
 /** [parent] é para onde o Voltar e o deslize para a direita levam. */
 enum class Screen(val parent: Screen?) {
-    REMOTE(null), MENU(REMOTE), PIN(REMOTE), WRITE(REMOTE), SETTINGS(MENU), APPS(MENU)
+    REMOTE(null), PIN(REMOTE), WRITE(REMOTE), SETTINGS(REMOTE), APPS(REMOTE)
 }
+
+/** Dicas da primeira vez, na ordem em que aparecem. */
+enum class Tip { TOUCH, MENUS, ZOOM }
 
 class MainVm(app: Application) : AndroidViewModel(app) {
     val prefs = WearPrefs(app)
@@ -53,8 +56,13 @@ class MainVm(app: Application) : AndroidViewModel(app) {
         private set
     var quality by mutableStateOf(prefs.quality)
         private set
-    var tips by mutableStateOf(!prefs.tipsSeen)
+    /** Dicas que ainda faltam mostrar. */
+    var tips by mutableStateOf(Tip.entries - prefs.tipsSeen)
         private set
+    /** Menu lateral aberto sobre a imagem. */
+    var panel by mutableStateOf<Side?>(null)
+    /** Menu de onde se foi a Ajustes ou Apps: voltar leva de novo a ele. */
+    private var origin: Side? = null
     var unlocking by mutableStateOf(false)
         private set
     private var unlockJob: Job? = null
@@ -78,11 +86,17 @@ class MainVm(app: Application) : AndroidViewModel(app) {
         if (screen == Screen.WRITE && to != Screen.WRITE) text.close()
         if (to == Screen.WRITE && screen != Screen.WRITE) text.open()
         screen = to
+        origin = panel.takeIf { to == Screen.SETTINGS || to == Screen.APPS }
+        panel = null
         // Escrevendo, ninguém vê a imagem: para de pedir quadros.
         client.paused = to == Screen.WRITE
     }
 
-    fun back() { screen.parent?.let { go(it) } }
+    fun back() {
+        val from = origin
+        go(screen.parent ?: return)
+        panel = from
+    }
 
     /** Zoom por botão ou menu, sem depender de pinça nem de bezel. */
     fun zoomed(inward: Boolean): View {
@@ -116,7 +130,8 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     fun setMode(m: ConnMode) { prefs.mode = m; client.connect(m) }
     fun chooseQuality(q: Quality) { prefs.quality = q; quality = q }
     fun chooseDrag(moves: Boolean) { prefs.dragMoves = moves; dragMoves = moves }
-    fun showTips(on: Boolean) { prefs.tipsSeen = !on; tips = on }
+    fun showTips(on: Boolean) { if (!on) prefs.tipsSeen = Tip.entries.toSet(); tips = if (on) Tip.entries else emptyList() }
+    fun nextTip() { tips.firstOrNull()?.let { prefs.tipsSeen += it }; tips = tips.drop(1) }
 
     override fun onCleared() { client.disconnect() }
 }
@@ -149,11 +164,10 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colors = WearPhoneColors) {
                 BackHandler(enabled = vm.screen != Screen.REMOTE) { vm.back() }
                 key(vm.screen) {
-                    if (vm.screen == Screen.REMOTE) RemoteScreen(vm)
+                    if (vm.screen == Screen.REMOTE) RemoteScreen(vm, onExit = ::finish)
                     else SwipeToDismissBox(onDismissed = { vm.back() }, backgroundScrimColor = Tok.bg, contentScrimColor = Tok.bg) { behind ->
                         Box(Modifier.fillMaxSize().background(Tok.bg)) {
                             if (!behind) when (vm.screen) {
-                                Screen.MENU -> MenuScreen(vm)
                                 Screen.PIN -> PinScreen(vm)
                                 Screen.WRITE -> WriteScreen(vm, onDictate = ::dictate, onKeyboard = ::openKeyboard)
                                 Screen.SETTINGS -> SettingsScreen(vm)

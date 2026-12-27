@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalWearFoundationApi::class)
+
 package com.gusdslara.wearphone
 
 import android.os.SystemClock
@@ -30,10 +32,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -62,14 +66,16 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
@@ -77,29 +83,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.Text
 import com.composables.icons.lucide.ArrowLeft
+import com.composables.icons.lucide.ArrowRight
 import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.ChevronsLeft
+import com.composables.icons.lucide.ChevronsRight
 import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Keyboard
-import com.composables.icons.lucide.LayoutGrid
-import com.composables.icons.lucide.LockOpen
 import com.composables.icons.lucide.Link
+import com.composables.icons.lucide.LockOpen
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Maximize
-import com.composables.icons.lucide.Minimize
 import com.composables.icons.lucide.Move
-import com.composables.icons.lucide.MoveVertical
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.ShieldCheck
+import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Unplug
 import com.composables.icons.lucide.X
-import com.composables.icons.lucide.ZoomIn
-import com.composables.icons.lucide.ZoomOut
 import com.gusdslara.wearphone.core.Act
 import com.gusdslara.wearphone.core.Gesture
 import kotlin.math.abs
@@ -165,7 +171,7 @@ private class Camera(private val vm: MainVm, private val scope: CoroutineScope) 
 }
 
 @Composable
-fun RemoteScreen(vm: MainVm) {
+fun RemoteScreen(vm: MainVm, onExit: () -> Unit = {}) {
     val client = vm.client
     val st by client.state.collectAsState()
     val frame by client.frame.collectAsState()
@@ -179,7 +185,13 @@ fun RemoteScreen(vm: MainVm) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val trail = remember { mutableStateListOf<Offset>() }
     val effects = remember { mutableStateListOf<Fx>() }
-    var edge by remember { mutableFloatStateOf(0f) }
+    val drawer = remember { Drawer(vm, scope) }
+    val still = LocalReduceMotion.current.enabled()
+    SideEffect { drawer.still = still }
+    val dp = LocalDensity.current.density
+    /** Arrasto da borda esquerda sem conexão: sai do app, como em todo o Wear OS. */
+    var leaving by remember { mutableFloatStateOf(0f) }
+    var armed by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner) {
@@ -199,6 +211,16 @@ fun RemoteScreen(vm: MainVm) {
         val geo = Geo(w, h, sw, sh, vm.view, vm.round)
         val fit = vm.view.mode == ViewMode.FIT
         val live = acceptsTouch(st.status, frame)
+        // Numa queda rápida os menus continuam: fechar ou sair no meio do gesto seria pior.
+        val menus = st.status == Status.CONNECTED || st.status == Status.RECONNECTING
+        val locked = frame?.locked == true
+        val shortcut = when {
+            !live || vm.tips.isNotEmpty() -> null
+            // Bloqueado, o único campo é o do PIN, que tem tela própria.
+            locked -> Shortcut(Lucide.LockOpen, "Desbloquear") { vm.go(Screen.PIN) }
+            field.focused -> Shortcut(Lucide.Keyboard, "Escrever") { vm.go(Screen.WRITE) }
+            else -> null
+        }
 
         LaunchedEffect(vm.view, sw, sh, vm.quality, w, h) { client.setViewport(geo.request(vm.quality.jpeg)) }
         // O celular girou: a posição antiga não quer dizer nada na tela nova.
@@ -212,14 +234,6 @@ fun RemoteScreen(vm: MainVm) {
         }
         LaunchedEffect(vm.view) { delay(800); vm.prefs.view = vm.view }
 
-        // Controles: fixos na tela inteira; com zoom, somem 3 s depois do último uso.
-        var shown by remember { mutableStateOf(true) }
-        // − e + ficam sobre a imagem: só entram quando a pessoa chama os controles pela alça.
-        var sides by remember { mutableStateOf(false) }
-        var poke by remember { mutableIntStateOf(0) }
-        LaunchedEffect(poke, fit, field.focused) { shown = true; if (!fit) { delay(3000); shown = false; sides = false } else sides = false }
-        val controls = fit || shown
-
         // Zoom ou movimento recente: mostra minimapa e nível por 1 s.
         var moving by remember { mutableStateOf(false) }
         var first by remember { mutableStateOf(true) }
@@ -227,7 +241,18 @@ fun RemoteScreen(vm: MainVm) {
             if (first) { first = false; return@LaunchedEffect }
             moving = true; delay(1000); moving = false
         }
-        LaunchedEffect(note) { if (note != null) { delay(1500); note = null } }
+        LaunchedEffect(note) { note?.let { delay(if (it.length > 24) 2500 else 1500); note = null } }
+        LaunchedEffect(menus) { if (!menus) drawer.settle(false) }
+        // Com zoom não há sobra para o atalho: nas primeiras vezes, lembra onde o Escrever está.
+        var wrote by remember { mutableStateOf(field.focused) }
+        LaunchedEffect(field.focused, live) {
+            if (!live) return@LaunchedEffect
+            if (field.focused && !wrote && geo.margin(Side.RIGHT, dp) == null && vm.prefs.writeHints < 3) {
+                vm.prefs.writeHints++
+                note = "Escrever: deslize da borda direita"
+            }
+            wrote = field.focused
+        }
         LaunchedEffect(st.transport) { st.transport?.let { note = "Conectado por $it" } }
 
         fun feedback(at: Offset, long: Boolean) {
@@ -236,18 +261,32 @@ fun RemoteScreen(vm: MainVm) {
             scope.launch { fx.p.animateTo(1f, tween(420)); effects.remove(fx) }
         }
 
-        fun change(v: View) { poke++; camera.goTo(v) }
+        fun change(v: View) = camera.goTo(v)
+        fun close() = drawer.settle(false)
+        fun open(side: Side) {
+            if (vm.tips.firstOrNull() == Tip.MENUS) vm.nextTip()
+            drawer.open(side)
+        }
 
         var raw by remember { mutableFloatStateOf(1f) }
         // Há um cartão ou uma dica por cima: o gesto não é para a imagem.
-        val covered = !live || vm.tips
+        val covered = !live || vm.tips.isNotEmpty()
         fun onTouch(t: Touch) {
-            // Os fins passam: limpam o rastro e assentam o zoom, sem mandar nada.
-            if (covered && t !is Touch.Swipe && t != Touch.PinchEnd && t != Touch.PanEnd) return
+            // Os fins passam: limpam o rastro e assentam o zoom, sem mandar nada. A borda vale também sobre os avisos.
+            val always = t is Touch.Swipe || t is Touch.Edge || t is Touch.EdgeEnd || t == Touch.PinchStart || t == Touch.PinchEnd || t == Touch.PanEnd
+            if (covered && !always) return
             val ready = acceptsTouch(client.state.value.status, client.frame.value)
             when (t) {
-                is Touch.Tap -> vm.geo().hit(t.x, t.y)?.takeIf { ready }?.let { (u, v) ->
-                    client.gesture(Gesture.tap(u, v)); feedback(Offset(t.x, t.y), false)
+                is Touch.Tap -> {
+                    val g = vm.geo()
+                    val hit = g.hit(t.x, t.y)
+                    if (hit != null) {
+                        if (ready) { client.gesture(Gesture.tap(hit.first, hit.second)); feedback(Offset(t.x, t.y), false) }
+                    } else Side.entries.find { s -> g.margin(s, dp)?.let { (x, y) -> abs(t.x - x) <= 28 * dp && abs(t.y - y) <= 24 * dp } == true }?.let { s ->
+                        // Na sobra preta, fora da imagem: o toque não teria para onde ir.
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (s == Side.RIGHT && shortcut != null) shortcut.run() else open(s)
+                    }
                 }
                 is Touch.LongPress -> vm.geo().hit(t.x, t.y)?.takeIf { ready }?.let { (u, v) ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -258,13 +297,13 @@ fun RemoteScreen(vm: MainVm) {
                     trail.clear()
                     val g = vm.geo()
                     val start = t.points.first(); val end = t.points.last()
-                    if (ready && g.hit(start.x, start.y) != null) {
+                    if (ready && g.near(start.x, start.y, SLACK * dp)) {
                         client.gesture(swipeOf(g, t)); feedback(Offset(end.x, end.y), false)
                     }
                 }
-                is Touch.Pan -> { if (!fit) shown = false; camera.set(vm.geo().pan(t.dx, t.dy)) }
+                is Touch.Pan -> camera.set(vm.geo().pan(t.dx, t.dy))
                 Touch.PanEnd -> Unit
-                Touch.PinchStart -> { trail.clear(); edge = 0f; camera.stop(); raw = vm.geo().zoom }
+                Touch.PinchStart -> { trail.clear(); leaving = 0f; if (drawer.f > 0f) close(); camera.stop(); raw = vm.geo().zoom }
                 is Touch.Pinch -> {
                     val g = vm.geo()
                     raw = (raw * t.scale).coerceIn(0.8f, MAX_ZOOM * 1.1f)
@@ -274,43 +313,47 @@ fun RemoteScreen(vm: MainVm) {
                     camera.set(v)
                 }
                 Touch.PinchEnd -> camera.goTo(ZoomRules.settle(vm.geo()), Tok.FAST)
-                is Touch.EdgeProgress -> edge = t.f
-                Touch.EdgeBack -> {
-                    edge = 0f
-                    if (client.state.value.status == Status.CONNECTED) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        client.action(Act.BACK)
+                is Touch.Edge -> {
+                    if (t.ready != armed) { armed = t.ready; if (armed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                    if (menus) drawer.drag(t.side, t.f) else if (t.side == Side.LEFT) leaving = t.f
+                }
+                is Touch.EdgeEnd -> {
+                    armed = false
+                    val exit = leaving > 0f
+                    leaving = 0f
+                    when {
+                        menus -> if (t.open) open(t.side) else close()
+                        exit && t.open -> onExit()
                     }
                 }
-                Touch.OpenMenu -> vm.go(Screen.MENU)
-                // Na tela inteira os controles já estão à vista: a alça leva às ações.
-                Touch.HandleTap -> if (vm.view.mode == ViewMode.FIT) vm.go(Screen.MENU) else { sides = true; poke++ }
             }
         }
 
         BackHandler(enabled = !fit) { change(View()) }
+        BackHandler(enabled = vm.panel != null) { close() }
         // Aqui dentro: fora do BoxWithConstraints a imagem ainda não existe para receber o foco do bezel.
-        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+        LaunchedEffect(vm.panel) { if (vm.panel == null) runCatching { focus.requestFocus() } }
 
         val touch by rememberUpdatedState<(Touch) -> Unit>({ onTouch(it) })
         Box(
-            // No contêiner, e não na imagem: os botões são irmãos por cima dela, e um dedo em cada não seria visto junto.
+            // No contêiner, e não na imagem: os botões dos avisos ficam por cima dela, e o gesto de borda vale sobre eles.
             Modifier.fillMaxSize().pointerInput(w, h) {
-                val tracker = TouchTracker(w, h, density, viewConfiguration.touchSlop)
+                val tracker = TouchTracker(w, h, density, viewConfiguration.touchSlop, vm.round)
                 val router = TouchRouter(tracker)
                 val velocity = VelocityTracker()
                 awaitPointerEventScope {
                     while (true) {
-                        val due = tracker.deadline
+                        val due = router.deadline
                         val first = if (due == null) awaitPointerEvent(PointerEventPass.Initial) else try {
                             withTimeout((due - SystemClock.uptimeMillis()).coerceAtLeast(1)) { awaitPointerEvent(PointerEventPass.Initial) }
                         } catch (_: PointerEventTimeoutCancellationException) {
-                            tracker.onTimeout(max(due, SystemClock.uptimeMillis())).forEach { touch(it) }
+                            router.onTimeout(max(due, SystemClock.uptimeMillis())).forEach { touch(it) }
                             continue
                         }
                         // O sistema tomou o gesto: não é um toque.
                         if (first.changes.any { !it.pressed && it.previousPressed && it.isConsumed }) {
-                            router.cancel(); trail.clear(); edge = 0f
+                            router.cancel(); trail.clear(); armed = false; leaving = 0f
+                            if (drawer.f > 0f && vm.panel == null) drawer.settle(false)
                             continue
                         }
                         val claimed = router.claims(first.changes.count { it.pressed })
@@ -327,7 +370,7 @@ fun RemoteScreen(vm: MainVm) {
                         if (out.lastOrNull() == Touch.PanEnd) camera.fling(velocity.calculateVelocity())
                     }
                 }
-            },
+            }.then(if (vm.panel == null) Modifier else Modifier.clearAndSetSemantics {}), // com o menu aberto, o leitor de tela fica nele
         ) {
         Canvas(
             Modifier
@@ -344,7 +387,8 @@ fun RemoteScreen(vm: MainVm) {
                         CustomAccessibilityAction("Reduzir") { change(vm.zoomed(false)); true },
                         CustomAccessibilityAction("Preencher") { change(vm.filled()); true },
                         CustomAccessibilityAction("Tela inteira") { change(View()); true },
-                        CustomAccessibilityAction("Abrir ações") { vm.go(Screen.MENU); true },
+                        CustomAccessibilityAction("Menu do celular") { open(Side.LEFT); true },
+                        CustomAccessibilityAction("Menu do WearPhone") { open(Side.RIGHT); true },
                     )
                 }
                 .onRotaryScrollEvent { e ->
@@ -379,16 +423,7 @@ fun RemoteScreen(vm: MainVm) {
             }
             if (moving && !fit) {
                 drawZoomArc(geo.zoom)
-                if (!shown) drawMinimap(geo, sw, sh)
-            }
-            if (edge > 0f) drawEdgeBack(edge)
-            if (live && !fit) drawHandle()
-        }
-
-        if (st.status == Status.CONNECTED && frame != null) {
-            // Atrás das dicas os botões só confundem: não reagem.
-            AnimatedVisibility(live && controls && !vm.tips, Modifier.fillMaxSize(), enter = fadeIn(tween(Tok.FAST)), exit = fadeOut(tween(Tok.FAST))) {
-                Controls(vm, fit, sides, enabled = controls, locked = frame?.locked == true, writing = field.focused, onUse = { poke++ }, onView = ::change) { note = it }
+                drawMinimap(geo, sw, sh)
             }
         }
 
@@ -405,9 +440,20 @@ fun RemoteScreen(vm: MainVm) {
         }
 
         StateLayer(vm, st, frame, field.focused)
-        Toasts(vm)
-        if (vm.tips && live) Tips { vm.showTips(false) }
+        val tip = vm.tips.firstOrNull()
+        if (live && tip != null) Tips(vm)
+        if (menus && (tip == null || tip == Tip.MENUS || !live)) {
+            EdgeCues(geo, live && tip == null, moving && !fit, shortcut, vm.round) { open(it) }
         }
+        if (leaving > 0f) Canvas(Modifier.fillMaxSize()) { drawEdgeBack(leaving) }
+        }
+
+        if (drawer.f > 0f) {
+            val spec = if (drawer.side == Side.LEFT) phoneMenu(vm, locked, frame?.fluid == true, ::close, onExit)
+            else watchMenu(vm, locked, field.focused, onView = ::change, onNote = { note = it }, ::close, onExit)
+            key(drawer.side) { EdgeMenu(drawer, spec, vm.panel != null, vm.round) }
+        }
+        Toasts(vm)
     }
 }
 
@@ -426,39 +472,42 @@ private fun swipeOf(g: Geo, t: Touch.Swipe): Gesture {
     return Gesture(FloatArray(ts.size) { g.u(t.points[it].x) }, FloatArray(ts.size) { g.v(t.points[it].y) }, ts)
 }
 
-/** Botões nas diagonais do círculo. Com zoom, tocar na alça traz também − e + nas laterais, para quem não tem bezel. */
+/** Folga, em dp, para um arrasto que nasce colado na imagem: o Android usa as bordas da tela para voltar e ir ao início. */
+private const val SLACK = 14f
+
+/** A ação do momento, a um toque na sobra ao lado da imagem ou no centro do menu da direita. */
+private class Shortcut(val icon: ImageVector, val label: String, val run: () -> Unit)
+
+/**
+ * Pistas dos dois menus. Os traços e ícones são só desenho: quem trata o toque é a tela toda, e só na sobra preta. Os
+ * nós de acessibilidade existem em todos os modos, para TalkBack, Acesso com interruptor e comandos de voz abrirem os
+ * menus sem o arrasto, e também não recebem toque.
+ */
 @Composable
-private fun Controls(
-    vm: MainVm, fit: Boolean, sides: Boolean, enabled: Boolean, locked: Boolean, writing: Boolean,
-    onUse: () -> Unit, onView: (View) -> Unit, onNote: (String) -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val r = maxWidth / 2 - Tok.target / 2
-        val d = r * 0.7071f
-
-        @Composable
-        fun at(x: Dp, y: Dp, icon: ImageVector, label: String, active: Boolean = false, state: String? = null, run: () -> Unit) =
-            RoundIcon(icon, label, Modifier.align(Alignment.Center).offset(x, y), active, if (fit) Tok.surfaceHi else Tok.scrim, state) { if (enabled) { onUse(); run() } }
-
-        // Bloqueado, o único campo é o do PIN, que tem tela própria.
-        if (writing && !locked) at(-d, -d, Lucide.Keyboard, "Escrever", active = true) { vm.go(Screen.WRITE) }
-        when {
-            locked -> at(d, -d, Lucide.LockOpen, "Desbloquear", active = true) { vm.go(Screen.PIN) }
-            !fit -> at(d, -d, Lucide.Minimize, "Tela inteira") { onView(View()) }
+private fun EdgeCues(geo: Geo, icons: Boolean, zooming: Boolean, shortcut: Shortcut?, round: Boolean, onOpen: (Side) -> Unit) {
+    val density = LocalDensity.current.density
+    Canvas(Modifier.fillMaxSize()) {
+        drawEdgeCue(Side.LEFT, Tok.text.copy(alpha = 0.6f), round)
+        // O arco do nível de zoom usa o mesmo lugar enquanto aparece.
+        if (!zooming) drawEdgeCue(Side.RIGHT, if (shortcut != null) Tok.accent else Tok.text.copy(alpha = 0.6f), round)
+    }
+    val half = 24 * density
+    for (side in Side.entries) {
+        val spot = geo.margin(side, density)
+        val (x, y) = spot ?: ((if (side == Side.LEFT) 28 * density else geo.w - 28 * density) to geo.h / 2)
+        fun at(dy: Float = 0f) = Modifier.offset { IntOffset((x - half).roundToInt(), (y - half + dy).roundToInt()) }.size(Tok.target)
+        val quick = shortcut.takeIf { side == Side.RIGHT }
+        val name = if (side == Side.LEFT) "Menu do celular" else "Menu do WearPhone"
+        // Com atalho, o nó do menu sobe um lugar.
+        Box(at(if (quick == null) 0f else -2 * half).semantics { contentDescription = name; role = Role.Button; onClick { onOpen(side); true } })
+        if (quick != null) Box(at().semantics { contentDescription = quick.label; role = Role.Button; onClick { quick.run(); true } })
+        if (icons && spot != null) Box(at(), contentAlignment = Alignment.Center) {
+            if (quick != null) Box(Modifier.size(Tok.button).background(Tok.accent, CircleShape))
+            Icon(
+                quick?.icon ?: if (side == Side.LEFT) Lucide.Smartphone else Lucide.SlidersHorizontal, null,
+                tint = if (quick != null) Tok.onAccent else Tok.muted, modifier = Modifier.size(Tok.icon),
+            )
         }
-        if (fit) at(-d, d, Lucide.Maximize, "Preencher") { onView(vm.filled()) }
-        else {
-            val moves = vm.dragMoves
-            at(-d, d, if (moves) Lucide.Move else Lucide.MoveVertical, "Arrasto", state = if (moves) "Mover a imagem" else "Rolar o celular") {
-                vm.chooseDrag(!moves)
-                onNote(if (moves) "Arrastar rola o celular" else "Arrastar move a imagem")
-            }
-            if (sides) {
-                at(-r, 0.dp, Lucide.ZoomOut, "Reduzir") { onView(vm.zoomed(false)) }
-                at(r, 0.dp, Lucide.ZoomIn, "Ampliar") { onView(vm.zoomed(true)) }
-            }
-        }
-        at(d, d, Lucide.LayoutGrid, "Ações") { vm.go(Screen.MENU) }
     }
 }
 
@@ -467,7 +516,7 @@ private fun Controls(
 private fun BoxScope.StateLayer(vm: MainVm, st: ConnState, frame: ViewFrame?, writing: Boolean) {
     val client = vm.client
     if (acceptsTouch(st.status, frame)) return
-    val hold = Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) {}
+    val hold = Modifier.fillMaxSize()
     when {
         // Já conectou, mas a imagem ainda é a de antes da queda.
         st.status == Status.RECONNECTING || (st.status == Status.CONNECTED && frame?.stale == true && frame.image != null && frame.screenOn && !frame.blocked) -> Box(hold.background(Tok.bg.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
@@ -542,33 +591,57 @@ private fun IconLabel(icon: ImageVector, label: String, primary: Boolean = false
     }
 }
 
-/** Três dicas na primeira conexão. O toque avança e nunca chega ao celular. */
+/** Dicas da primeira conexão. O toque avança e nunca chega ao celular; a dos menus também aceita o gesto de verdade. */
 @Composable
-private fun Tips(onDone: () -> Unit) {
-    val tips = remember {
-        listOf(
-            "Toque para usar" to "O que você toca aqui, toca no celular.",
-            "Pinça ou bezel para ampliar" to "Dois dedos também movem a imagem.",
-            "Deslize de baixo para as ações" to "Voltar, apps, escrever e mais.",
-        )
-    }
-    var i by remember { mutableIntStateOf(0) }
+private fun Tips(vm: MainVm) {
+    val total = remember { vm.tips.size }
+    val tip = vm.tips.first()
+    val last = vm.tips.size == 1
+    val still = LocalReduceMotion.current.enabled()
     BoxWithConstraints(
-        Modifier.fillMaxSize().background(Tok.scrim)
-            .clickable(interactionSource = null, indication = null, onClickLabel = "Próxima dica") { if (i < tips.lastIndex) i++ else onDone() },
+        Modifier.fillMaxSize().background(Tok.bg.copy(alpha = 0.88f))
+            .clickable(interactionSource = null, indication = null, onClickLabel = "Próxima dica") { vm.nextTip() },
     ) {
+        val side = maxWidth
         Column(
-            Modifier.fillMaxSize().padding(horizontal = maxWidth * 0.14f),
+            Modifier.fillMaxSize().padding(horizontal = side * 0.12f),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(Tok.gapSm, Alignment.CenterVertically),
         ) {
-            Text(tips[i].first, style = Tok.title, color = Tok.text, textAlign = TextAlign.Center)
-            Text(tips[i].second, style = Tok.body, color = Tok.text, textAlign = TextAlign.Center)
-            Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
-                tips.indices.forEach { k -> Canvas(Modifier.size(6.dp)) { drawCircle(if (k == i) Tok.accent else Tok.muted) } }
+            Text(
+                when (tip) { Tip.TOUCH -> "Toque para usar"; Tip.MENUS -> "Menus nas bordas"; Tip.ZOOM -> "Pinça para ampliar" },
+                style = Tok.title, color = Tok.text, textAlign = TextAlign.Center,
+            )
+            when (tip) {
+                Tip.TOUCH -> Text("A tela toda é do celular, até a parte de baixo.", style = Tok.body, color = Tok.text, textAlign = TextAlign.Center)
+                Tip.ZOOM -> Text("Dois dedos também movem a imagem. O bezel amplia girando.", style = Tok.body, color = Tok.text, textAlign = TextAlign.Center)
+                Tip.MENUS -> {
+                    val nudge = remember { Animatable(0f) }
+                    if (!still) LaunchedEffect(Unit) { repeat(3) { delay(400); nudge.animateTo(1f, tween(Tok.NORMAL)); nudge.animateTo(0f, tween(Tok.NORMAL)) } }
+                    TipSide(Lucide.ChevronsRight, "Esquerda: voltar, início e apps", Side.LEFT) { nudge.value }
+                    TipSide(Lucide.ChevronsLeft, "Direita: escrever, zoom e ajustes", Side.RIGHT) { nudge.value }
+                }
             }
-            if (i < tips.lastIndex) PillButton(Lucide.X, "Pular") { onDone() } else PillButton(Lucide.Check, "Entendi") { onDone() }
+            if (total > 1) Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
+                repeat(total) { k -> Canvas(Modifier.size(6.dp)) { drawCircle(if (k == total - vm.tips.size) Tok.accent else Tok.muted) } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapSm)) {
+                if (!last) RoundAction(Lucide.X, "Pular dicas", Tok.target) { vm.showTips(false) }
+                if (last) PillButton(Lucide.Check, "Entendi", primary = true) { vm.nextTip() }
+                else PillButton(Lucide.ArrowRight, "Próxima", primary = true) { vm.nextTip() }
+            }
         }
+    }
+}
+
+/** Uma borda e o que sai dela; a seta mostra o sentido do gesto. */
+@Composable
+private fun TipSide(icon: ImageVector, text: String, side: Side, nudge: () -> Float) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tok.gapSm)) {
+        val arrow = @Composable { Icon(icon, null, tint = Tok.accent, modifier = Modifier.size(Tok.iconLg).graphicsLayer { translationX = nudge() * side.inward * 6.dp.toPx() }) }
+        if (side == Side.LEFT) arrow()
+        Text(text, style = Tok.body, color = Tok.text, textAlign = if (side == Side.LEFT) TextAlign.Start else TextAlign.End, modifier = Modifier.weight(1f))
+        if (side == Side.RIGHT) arrow()
     }
 }
 
@@ -585,15 +658,6 @@ private fun DrawScope.drawFrame(geo: Geo, f: ViewFrame) {
         dstOffset = IntOffset(l, t), dstSize = IntSize(r - l, b - t),
         filterQuality = FilterQuality.Low,
     )
-}
-
-/** Alça na base: sinal de que há controles. Contorno escuro para aparecer sobre imagem clara. */
-private fun DrawScope.drawHandle() {
-    val w = 24.dp.toPx(); val h = 3.dp.toPx()
-    val at = Offset((size.width - w) / 2, size.height - 6.dp.toPx() - h)
-    val o = 1.dp.toPx()
-    drawRoundRect(Tok.bg.copy(alpha = 0.5f), at - Offset(o, o), Size(w + 2 * o, h + 2 * o), CornerRadius(h))
-    drawRoundRect(Tok.text.copy(alpha = 0.6f), at, Size(w, h), CornerRadius(h / 2))
 }
 
 private fun DrawScope.drawZoomArc(zoom: Float) {
@@ -623,7 +687,7 @@ private fun DrawScope.drawMinimap(geo: Geo, sw: Int, sh: Int) {
     drawRect(Tok.accent, o, s, style = Stroke(line))
 }
 
-/** Arco com seta que cresce com o gesto de voltar. */
+/** Arco com seta que cresce com o gesto de sair. */
 private fun DrawScope.drawEdgeBack(f: Float) {
     val r = 40.dp.toPx() * f
     val c = Offset(0f, size.height / 2)

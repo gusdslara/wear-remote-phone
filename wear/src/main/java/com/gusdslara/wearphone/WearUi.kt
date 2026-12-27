@@ -62,42 +62,23 @@ import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Colors
 import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.Text
-import com.composables.icons.lucide.AppWindow
-import com.composables.icons.lucide.ArrowLeft
-import com.composables.icons.lucide.Bell
 import com.composables.icons.lucide.Bluetooth
-import com.composables.icons.lucide.Camera
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Delete
 import com.composables.icons.lucide.Globe
-import com.composables.icons.lucide.House
-import com.composables.icons.lucide.Keyboard
-import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lightbulb
-import com.composables.icons.lucide.Lock
-import com.composables.icons.lucide.LockOpen
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.X
-import com.composables.icons.lucide.Unplug
-import com.composables.icons.lucide.Maximize
-import com.composables.icons.lucide.Minimize
-import com.composables.icons.lucide.Power
 import com.composables.icons.lucide.RefreshCw
-import com.composables.icons.lucide.Settings
-import com.composables.icons.lucide.SlidersHorizontal
-import com.composables.icons.lucide.Volume1
-import com.composables.icons.lucide.Volume2
+import com.composables.icons.lucide.Unplug
 import com.composables.icons.lucide.Wifi
-import com.composables.icons.lucide.Zap
-import com.composables.icons.lucide.ZoomIn
-import com.composables.icons.lucide.ZoomOut
+import com.composables.icons.lucide.X
 import com.gusdslara.wearphone.core.Act
 import com.gusdslara.wearphone.core.AppEntry
+import java.text.Normalizer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
-import java.text.Normalizer
 
 /** Único lugar com cores, medidas e estilos de texto do relógio. */
 object Tok {
@@ -146,24 +127,6 @@ val WearPhoneColors = Colors(
 )
 
 // ---------- componentes ----------
-
-/** Botão sobre a imagem: alvo de 48dp, círculo de 40dp. [state] descreve o estado para o leitor de tela. */
-@Composable
-fun RoundIcon(icon: ImageVector, label: String, modifier: Modifier = Modifier, active: Boolean = false, fill: Color = Tok.scrim, state: String? = null, onClick: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    Box(
-        modifier
-            .size(Tok.target)
-            .clip(CircleShape)
-            .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
-            .semantics { contentDescription = label; role = Role.Button; if (state != null) stateDescription = state },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(Tok.button).background(if (active) Tok.accent else fill, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = if (active) Tok.onAccent else Tok.text, modifier = Modifier.size(Tok.icon))
-        }
-    }
-}
 
 @Composable
 fun RoundAction(icon: ImageVector, label: String, size: Dp, primary: Boolean = false, onClick: () -> Unit) {
@@ -314,88 +277,6 @@ private fun RoundList(content: ScalingLazyListScope.() -> Unit) {
 @Composable
 fun BoxScope.MoreBelow() {
     Icon(Lucide.ChevronDown, null, tint = Tok.muted, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = Tok.gapXs).size(Tok.iconSm))
-}
-
-// ---------- menu ----------
-
-@Composable
-private fun Tile(icon: ImageVector, label: String, w: Dp, h: Dp, onClick: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    Column(
-        Modifier
-            .width(w).height(h)
-            .clip(RoundedCornerShape(Tok.radius))
-            .background(Tok.surfaceHi)
-            .clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
-            .semantics(mergeDescendants = true) { role = Role.Button },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-    ) {
-        Icon(icon, null, tint = Tok.accent, modifier = Modifier.size(Tok.iconLg))
-        Text(label, style = Tok.label, color = Tok.text, maxLines = 1)
-    }
-}
-
-@Composable
-fun MenuScreen(vm: MainVm) {
-    val c = vm.client
-    val frame by c.frame.collectAsState()
-    val fluid = frame?.fluid == true
-    val locked = frame?.locked == true
-    fun act(a: Int) { c.action(a); vm.go(Screen.REMOTE) }
-    fun look(v: View) { vm.view = v; vm.go(Screen.REMOTE) }
-    val side = LocalConfiguration.current.screenWidthDp.dp
-    val w = side * 0.37f
-    val h = side * 0.31f
-    val list = rememberScalingLazyListState(initialCenterItemIndex = 0)
-    ScalingLazyColumn(
-        Modifier.fillMaxSize(), state = list,
-        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = side * 0.2f),
-        verticalArrangement = Arrangement.spacedBy(Tok.gapXs),
-        autoCentering = null,
-    ) {
-        // A primeira dobra é só dos quatro blocos, no centro do círculo; a seta diz que há mais abaixo.
-        item {
-          Box(Modifier.fillMaxWidth().height(side), contentAlignment = Alignment.Center) {
-            Column(verticalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
-                    Tile(Lucide.ArrowLeft, "Voltar", w, h) { act(Act.BACK) }
-                    Tile(Lucide.House, "Início", w, h) { act(Act.HOME) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
-                    Tile(Lucide.AppWindow, "Apps", w, h) { vm.go(Screen.APPS) }
-                    Tile(Lucide.Keyboard, "Escrever", w, h) { vm.go(Screen.WRITE) }
-                }
-            }
-            MoreBelow()
-          }
-        }
-        item { SectionTitle("Navegar") }
-        item { WideChip(Lucide.Layers, "Recentes") { act(Act.RECENTS) } }
-        item { WideChip(Lucide.Bell, "Notificações") { act(Act.NOTIFICATIONS) } }
-        item { WideChip(Lucide.SlidersHorizontal, "Atalhos rápidos") { act(Act.QUICK_SETTINGS) } }
-        item { SectionTitle("Visualização") }
-        item { WideChip(Lucide.Minimize, "Tela inteira") { look(View()) } }
-        item { WideChip(Lucide.Maximize, "Preencher") { look(vm.filled()) } }
-        item { WideChip(Lucide.ZoomIn, "Ampliar", secondary = zoomLabel(vm.geo().zoom)) { vm.view = vm.zoomed(true) } }
-        item { WideChip(Lucide.ZoomOut, "Reduzir") { vm.view = vm.zoomed(false) } }
-        item { SectionTitle("Celular") }
-        item {
-            if (locked) WideChip(Lucide.LockOpen, "Desbloquear") { vm.go(Screen.PIN) }
-            else WideChip(Lucide.Lock, "Bloquear") { act(Act.LOCK) }
-        }
-        item { WideChip(Lucide.Volume1, "Volume −") { c.action(Act.VOL_DOWN) } }
-        item { WideChip(Lucide.Volume2, "Volume +") { c.action(Act.VOL_UP) } }
-        item { WideChip(Lucide.Camera, "Captura de tela") { act(Act.SCREENSHOT) } }
-        item { SectionTitle("Mais") }
-        item {
-            WideChip(Lucide.Zap, "Modo fluido", secondary = if (fluid) "Ligado" else "Pede permissão no celular") {
-                act(if (fluid) Act.FLUID_OFF else Act.FLUID_ON)
-            }
-        }
-        item { WideChip(Lucide.Power, "Menu de energia") { act(Act.POWER_DIALOG) } }
-        item { WideChip(Lucide.Settings, "Ajustes") { vm.go(Screen.SETTINGS) } }
-    }
 }
 
 fun zoomLabel(z: Float) = "%.1f×".format(z)
