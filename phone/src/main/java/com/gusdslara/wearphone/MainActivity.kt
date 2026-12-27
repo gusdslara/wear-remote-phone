@@ -3,6 +3,7 @@ package com.gusdslara.wearphone
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -29,10 +30,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,23 +57,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.Accessibility
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
 import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Unplug
 import com.composables.icons.lucide.Watch
 import com.composables.icons.lucide.Wifi
 import com.composables.icons.lucide.Zap
 import com.google.android.gms.wearable.Wearable
+import com.gusdslara.wearphone.core.Relay
 import com.gusdslara.wearphone.core.WearPhone
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
@@ -128,7 +145,7 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("WearPhone", color = Tok.text, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("Wear Remote Phone", color = Tok.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text("Veja e use este celular pelo relógio.", color = Tok.muted, fontSize = 15.sp)
             Spacer(Modifier.height(8.dp))
             when {
@@ -176,7 +193,7 @@ class MainActivity : ComponentActivity() {
         Heading(Lucide.Watch, "Abra no relógio", "Passo 2 de 2")
         Text(
             if (searching) "Procurando o relógio…"
-            else "Instale o WearPhone no relógio e abra por lá. Se ele não aparecer aqui, confira se o relógio está conectado por Bluetooth a este celular.",
+            else "Instale o Wear Remote Phone no relógio e abra por lá. Se ele não aparecer aqui, confira se o relógio está conectado por Bluetooth a este celular.",
             color = Tok.muted, fontSize = 14.sp, lineHeight = 20.sp,
         )
     }
@@ -185,7 +202,7 @@ class MainActivity : ComponentActivity() {
     private fun Ready(watches: List<String>, sessions: List<String>) = Card(highlight = true) {
         Heading(Lucide.CircleCheck, "Tudo pronto", watches.joinToString().ifEmpty { null })
         Text(
-            if (sessions.isEmpty()) "É só abrir o WearPhone no relógio." else "O relógio está usando este celular agora, por ${sessions.joinToString()}.",
+            if (sessions.isEmpty()) "É só abrir o Wear Remote Phone no relógio." else "O relógio está usando este celular agora, por ${sessions.joinToString()}.",
             color = Tok.muted, fontSize = 14.sp, lineHeight = 20.sp,
         )
     }
@@ -237,7 +254,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Options(serviceOn: Boolean) {
         val lan by PhoneState.lanAddress.collectAsState()
-        val relayStatus by PhoneState.relayStatus.collectAsState()
+        val relay by PhoneState.relay.collectAsState()
         val fluid by PhoneState.fluid.collectAsState()
         val prefs = remember { PhonePrefs(this) }
         var wifi by remember { mutableStateOf(prefs.wifiEnabled) }
@@ -246,6 +263,14 @@ class MainActivity : ComponentActivity() {
         var relayToken by remember { mutableStateOf(prefs.relayToken) }
         var keepAwake by remember { mutableStateOf(prefs.keepAwake) }
         var advanced by remember { mutableStateOf(false) }
+        var saved by remember { mutableStateOf(prefs.relayUrl to prefs.relayToken) }
+        var showPassword by remember { mutableStateOf(false) }
+        var unrestricted by remember { mutableStateOf(true) }
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(Unit) {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            while (true) { unrestricted = pm.isIgnoringBatteryOptimizations(packageName); delay(2000) }
+        }
 
         Card {
             Option(
@@ -266,7 +291,7 @@ class MainActivity : ComponentActivity() {
         Card {
             Option(
                 Lucide.Globe, "Acesso de longe",
-                if (relayEnabled) "Funciona pela internet quando o relógio está longe, com criptografia de ponta a ponta."
+                if (relayEnabled) "Pela internet, quando o relógio está longe do celular. O conteúdo vai cifrado de ponta a ponta."
                 else "Desligado. O relógio só conecta perto do celular ou na mesma rede.",
                 relayEnabled,
             ) {
@@ -274,35 +299,66 @@ class MainActivity : ComponentActivity() {
                 prefs.relayEnabled = it
                 WearPhoneService.instance?.updateRelayConfig(it, relayUrl, relayToken)
             }
-            Expander("Avançado", advanced, { advanced = !advanced }) {
-                relayStatus?.let { Text("Servidor: $it", color = Tok.muted, fontSize = 14.sp) }
-                OutlinedTextField(
-                    value = relayUrl,
-                    onValueChange = { relayUrl = it },
-                    label = { Text("URL do relay") },
-                    placeholder = { Text(WearPhone.DEFAULT_RELAY_URL) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            if (relayEnabled) {
+                fun save(url: String, token: String) {
+                    relayUrl = url
+                    relayToken = Relay.cleanPassword(token)
+                    saved = relayUrl to relayToken
+                    prefs.relayUrl = relayUrl
+                    prefs.relayToken = relayToken
+                    WearPhoneService.instance?.updateRelayConfig(relayEnabled, relayUrl, relayToken)
+                }
+                val shown = when {
+                    relayToken.isBlank() && Relay.needsPassword(relayUrl) -> RelayStatus.NO_PASSWORD
+                    !serviceOn -> RelayStatus.OFF
+                    else -> relay
+                }
+                RelayLine(shown)
                 OutlinedTextField(
                     value = relayToken,
                     onValueChange = { relayToken = it },
-                    label = { Text("Token do relay (opcional)") },
+                    label = { Text("Senha do acesso") },
+                    supportingText = { Text("É a senha do servidor. Digite só aqui: o relógio a recebe sozinho quando está perto.") },
+                    isError = shown == RelayStatus.WRONG_PASSWORD && saved == relayUrl to relayToken,
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { save(relayUrl.trim().ifEmpty { WearPhone.DEFAULT_RELAY_URL }, relayToken); keyboard?.hide() }),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(if (showPassword) Lucide.EyeOff else Lucide.Eye, if (showPassword) "Ocultar senha" else "Mostrar senha", tint = Tok.muted, modifier = Modifier.size(20.dp))
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    fun save(url: String, token: String) {
-                        relayUrl = url
-                        relayToken = token
-                        prefs.relayUrl = url
-                        prefs.relayToken = token
-                        WearPhoneService.instance?.updateRelayConfig(relayEnabled, url, token)
-                    }
-                    Button(onClick = { save(relayUrl.trim().ifEmpty { WearPhone.DEFAULT_RELAY_URL }, relayToken.trim()) }) { Text("Salvar") }
-                    OutlinedButton(onClick = { save(WearPhone.DEFAULT_RELAY_URL, "") }) { Text("Usar padrão") }
+                if (saved != relayUrl to relayToken) Button(
+                    onClick = { save(relayUrl.trim().ifEmpty { WearPhone.DEFAULT_RELAY_URL }, relayToken); keyboard?.hide() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Salvar") }
+                if (relayToken.isNotBlank() && !unrestricted) {
+                    Text(
+                        "Parado por muito tempo, o Android corta a internet do app e o relógio não alcança o celular.",
+                        color = Tok.muted, fontSize = 14.sp, lineHeight = 19.sp,
+                    )
+                    OutlinedButton(onClick = {
+                        runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+                            .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Permitir com o celular parado") }
                 }
+            }
+            if (relayEnabled) Expander("Avançado", advanced, { advanced = !advanced }) {
+                OutlinedTextField(
+                    value = relayUrl,
+                    onValueChange = { relayUrl = it },
+                    label = { Text("Endereço do servidor") },
+                    supportingText = if (relayUrl.trim().startsWith("ws://")) ({ Text("Sem wss:// a senha viaja aberta pela internet.") }) else null,
+                    placeholder = { Text(WearPhone.DEFAULT_RELAY_URL) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // A senha é de cada servidor: a de um não pode ir para o outro.
+                if (relayUrl != WearPhone.DEFAULT_RELAY_URL) OutlinedButton(onClick = { relayUrl = WearPhone.DEFAULT_RELAY_URL; relayToken = "" }) { Text("Usar o servidor padrão") }
             }
         }
         Card {
@@ -318,6 +374,28 @@ class MainActivity : ComponentActivity() {
         }
         if (serviceOn) TextButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
             Text("Desativar o controle em Acessibilidade", color = Tok.muted)
+        }
+    }
+
+    /** Situação do acesso de longe, com o que fazer em cada caso. */
+    @Composable
+    private fun RelayLine(s: RelayStatus) {
+        val (icon, text, color) = when (s) {
+            RelayStatus.ONLINE -> Triple(Lucide.CircleCheck, "Pronto. O relógio já pode conectar de longe.", Tok.accent)
+            RelayStatus.CONNECTING -> Triple(Lucide.RefreshCw, "Conectando ao servidor…", Tok.muted)
+            RelayStatus.NO_PASSWORD -> Triple(Lucide.CircleAlert, "Falta a senha. Sem ela o acesso de longe não funciona.", Tok.danger)
+            RelayStatus.WRONG_PASSWORD -> Triple(Lucide.CircleAlert, "Senha errada. Confira e salve de novo.", Tok.danger)
+            RelayStatus.TOO_MANY -> Triple(Lucide.CircleAlert, "Muitas tentativas. O servidor libera em cerca de 1 minuto.", Tok.danger)
+            RelayStatus.SERVER_DOWN -> Triple(Lucide.CircleAlert, "O servidor está fora do ar. O app continua tentando.", Tok.danger)
+            RelayStatus.NO_INTERNET -> Triple(Lucide.CircleAlert, "Este celular está sem internet. O app continua tentando.", Tok.danger)
+            RelayStatus.OFF -> Triple(Lucide.Info, "Começa a funcionar quando o controle for ativado em Acessibilidade.", Tok.muted)
+        }
+        Row(
+            Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
+            Text(text, color = color, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f))
         }
     }
 

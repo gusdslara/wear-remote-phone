@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -18,20 +19,24 @@ import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
+import com.gusdslara.wearphone.core.ChannelLinks
+import com.gusdslara.wearphone.core.Deadlines
 import com.gusdslara.wearphone.core.Feature
 import com.gusdslara.wearphone.core.Handshake
 import com.gusdslara.wearphone.core.Info
+import com.gusdslara.wearphone.core.Relay
 import com.gusdslara.wearphone.core.SecureLink
 import com.gusdslara.wearphone.core.StreamLink
 import com.gusdslara.wearphone.core.WearPhone
-import com.gusdslara.wearphone.core.WsClient
-import com.gusdslara.wearphone.core.WsConnection
-import java.io.EOFException
+import java.io.Closeable
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -50,10 +55,17 @@ class WearPhoneService : AccessibilityService() {
     @Volatile private var publishedIp: String? = null
     @Volatile private var hasPublished = false
 
-    @Volatile private var relayActive = false
-    @Volatile private var relayGen = 0L
-    @Volatile private var relaySocket: WsConnection? = null
-    private var relayThread: Thread? = null
+    @Volatile private var running = false
+    private lateinit var relay: RelayClient
+    private val channels = ChannelLinks<ChannelClient.Channel>()
+    /** Conexões da rede local que ainda não provaram ser o relógio. */
+    private val knocking = Semaphore(8)
+    private var publishRetry: Closeable? = null
+    private var publishGen = 0
+    private val cpuLock by lazy {
+        (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wearphone:session")
+            .apply { setReferenceCounted(false) }
+    }
 
     private val channelClient by lazy { Wearable.getChannelClient(this) }
 
@@ -63,10 +75,11 @@ class WearPhoneService : AccessibilityService() {
             if (prefs.revoked) { channelClient.close(channel); return }
             thread(name = "wearphone-bt") {
                 try {
-                    val inp = Tasks.await(channelClient.getInputStream(channel))
-                    val out = Tasks.await(channelClient.getOutputStream(channel))
+                    val inp = Tasks.await(channelClient.getInputStream(channel), 10, TimeUnit.SECONDS)
+                    val out = Tasks.await(channelClient.getOutputStream(channel), 10, TimeUnit.SECONDS)
                     val link = StreamLink(inp, out, "Bluetooth") { channelClient.close(channel) }
-                    Session(this@WearPhoneService, link).run()
+                    channels.opened(channel, link)
+                    try { Session(this@WearPhoneService, link).run() } finally { channels.closed(channel) }
                 } catch (t: Throwable) {
                     Log.w(TAG, "canal BT falhou", t)
                     runCatching { channelClient.close(channel) }
@@ -75,18 +88,36 @@ class WearPhoneService : AccessibilityService() {
         }
 
         override fun onChannelClosed(channel: ChannelClient.Channel, closeReason: Int, appErrorCode: Int) {
-            sessions.filter { it.link.label == "Bluetooth" }.forEach { it.close() }
+            // Só a conexão deste canal: o relógio pode já ter aberto outro.
+            channels.closed(channel)
         }
     }
 
-    private val netCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = publishWifi()
-        override fun onLost(network: Network) = publishWifi()
-        override fun onAvailable(network: Network) = publishWifi()
+    /** O Wi‑Fi em si, e não a rede padrão: com VPN ou sem internet no Wi‑Fi a padrão é outra, e o endereço mudava sem aviso. */
+    private val lanCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) { lans[network] = lp; publishWifi() }
+        override fun onLost(network: Network) { lans.remove(network); publishWifi() }
+    }
+    private val ethCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) = lanCallback.onLinkPropertiesChanged(network, lp)
+        override fun onLost(network: Network) = lanCallback.onLost(network)
+    }
+    private val lans = ConcurrentHashMap<Network, LinkProperties>()
+
+    private val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+        private var last: Network? = null
+        override fun onAvailable(network: Network) {
+            val changed = last != null && last != network
+            last = network
+            if (changed) relay.networkChanged() else relay.networkBack()
+        }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // O sistema pode religar o mesmo serviço sem encerrá-lo: dois de cada disputariam a mesma vaga no servidor.
+        if (running) tearDown()
+        running = true
         instance = this
         prefs = PhonePrefs(this)
         capturer = Capturer(this)
@@ -95,8 +126,15 @@ class WearPhoneService : AccessibilityService() {
         channelClient.registerChannelCallback(channelCallback)
         if (prefs.wifiEnabled) startServer()
         publishWifi(force = true)
-        runCatching { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(netCallback) }
-        if (prefs.relayEnabled && prefs.relayUrl.isNotBlank()) startRelay()
+        relay = RelayClient(this)
+        relay.start()
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        for (t in listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET)) {
+            // Sem exigir internet: roteador fora do ar ainda serve para a rede local. VPN fica fora (NOT_VPN é o padrão).
+            val lan = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addTransportType(t).build()
+            runCatching { cm.registerNetworkCallback(lan, if (t == NetworkCapabilities.TRANSPORT_WIFI) lanCallback else ethCallback) }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(defaultCallback) }
         PhoneState.revoked.value = prefs.revoked
         PhoneState.serviceOn.value = true
         Log.i(TAG, "WearPhone ativo")
@@ -114,17 +152,26 @@ class WearPhoneService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        tearDown()
+        super.onDestroy()
+    }
+
+    private fun tearDown() {
+        Log.i(TAG, "WearPhone parou")
+        running = false
         instance = null
         PhoneState.serviceOn.value = false
         runCatching { channelClient.unregisterChannelCallback(channelCallback) }
-        runCatching { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(netCallback) }
-        stopRelay()
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        for (cb in listOf(lanCallback, ethCallback, defaultCallback)) runCatching { cm.unregisterNetworkCallback(cb) }
+        publishRetry?.close()
+        if (::relay.isInitialized) relay.release()
         stopServer()
         sessions.forEach { it.close() }
+        if (cpuLock.isHeld) cpuLock.release()
         if (::control.isInitialized) control.release()
         if (::fields.isInitialized) fields.release()
         if (::capturer.isInitialized) capturer.release()
-        super.onDestroy()
     }
 
     // ---------- Wi‑Fi LAN ----------
@@ -140,17 +187,19 @@ class WearPhoneService : AccessibilityService() {
     @Synchronized
     private fun startServer() {
         if (server != null || prefs.revoked) return
-        val ss = ServerSocket()
-        ss.reuseAddress = true
-        try {
-            ss.bind(InetSocketAddress(WearPhone.TCP_PORT))
-        } catch (_: Exception) {
-            ss.bind(InetSocketAddress(0))
-        }
+        val ss = listOf(WearPhone.TCP_PORT, 0).firstNotNullOfOrNull { port -> // ocupada por outro app: qualquer porta serve, ela é publicada
+            val s = ServerSocket()
+            runCatching { s.reuseAddress = true; s.bind(InetSocketAddress(port)); s }.getOrElse { runCatching { s.close() }; null }
+        } ?: run { Log.w(TAG, "sem porta para a rede local"); return }
         server = ss
         thread(name = "wearphone-tcp") {
             while (!ss.isClosed) {
-                val s = try { ss.accept() } catch (_: Exception) { break }
+                val s = try { ss.accept() } catch (_: Exception) {
+                    if (ss.isClosed) break
+                    Thread.sleep(500) // falha passageira (sem descritores livres): a porta continua valendo
+                    continue
+                }
+                if (!knocking.tryAcquire()) { runCatching { s.close() }; continue }
                 thread(name = "wearphone-tcp-client") { handleTcp(s) }
             }
         }
@@ -159,9 +208,11 @@ class WearPhoneService : AccessibilityService() {
 
     private fun handleTcp(s: Socket) {
         try {
-            s.tcpNoDelay = true
-            s.soTimeout = 8000
-            val key = Handshake.server(s.getInputStream(), s.getOutputStream(), prefs.secret)
+            val key = try {
+                s.tcpNoDelay = true
+                s.soTimeout = 8000
+                Deadlines.within(10_000, s::close) { Handshake.server(s.getInputStream(), s.getOutputStream(), prefs.secret) }
+            } finally { knocking.release() }
             s.soTimeout = 30000 // o relógio manda PING a cada 5 s
             val link = SecureLink(s.getInputStream(), s.getOutputStream(), "Wi‑Fi", key, isServer = true) { s.close() }
             Session(this, link).run()
@@ -179,23 +230,13 @@ class WearPhoneService : AccessibilityService() {
         PhoneState.lanAddress.value = null
     }
 
-    @Suppress("DEPRECATION")
-    private fun wifiIp(): String? {
-        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-        for (n in cm.allNetworks) {
-            val caps = cm.getNetworkCapabilities(n) ?: continue
-            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            ) continue
-            val lp = cm.getLinkProperties(n) ?: continue
-            lp.linkAddresses.firstOrNull { it.address is Inet4Address && !it.address.isLoopbackAddress }
-                ?.let { return it.address.hostAddress }
-        }
-        return null
+    private fun wifiIp(): String? = lans.values.firstNotNullOfOrNull { lp ->
+        lp.linkAddresses.firstOrNull { it.address is Inet4Address && !it.address.isLoopbackAddress }?.address?.hostAddress
     }
 
     /** Publica IP/porta/segredo/configuração de relay no Data Layer para o relógio. */
-    private fun publishWifi(force: Boolean = false) {
+    @Synchronized
+    private fun publishWifi(force: Boolean = false, attempt: Int = 0) {
         val ss = server
         val ip = if (ss != null) wifiIp() else null
         PhoneState.lanAddress.value = if (ss != null && ip != null) "$ip:${ss.localPort}" else null
@@ -209,104 +250,39 @@ class WearPhoneService : AccessibilityService() {
             dataMap.putBoolean("revoked", prefs.revoked)
             if (!prefs.revoked) dataMap.putByteArray("secret", prefs.secret)
             dataMap.putString("device", deviceName())
+            // Desempata quando o relógio guarda a configuração de mais de um celular.
+            dataMap.putLong("at", System.currentTimeMillis())
             dataMap.putBoolean("relayEnabled", prefs.relayEnabled)
             dataMap.putString("relayUrl", prefs.relayUrl.trim())
-            dataMap.putString("relayToken", prefs.relayToken.trim())
+            dataMap.putString("relayToken", Relay.cleanPassword(prefs.relayToken))
         }.asPutDataRequest().setUrgent()
-        Wearable.getDataClient(this).putDataItem(req)
-            .addOnFailureListener { Log.w(TAG, "falha ao publicar config no Data Layer", it) }
+        publishRetry?.close()
+        publishRetry = null
+        val gen = ++publishGen
+        Wearable.getDataClient(this).putDataItem(req).addOnFailureListener {
+            // Logo depois de o celular ligar, o serviço do Google pode não estar pronto.
+            Log.w(TAG, "falha ao publicar config no Data Layer (${it.javaClass.simpleName})")
+            synchronized(this) {
+                // Só a publicação mais nova tenta de novo.
+                if (running && gen == publishGen && attempt < 8) publishRetry = Deadlines.after(5_000L shl attempt) { publishWifi(force = true, attempt = attempt + 1) }
+            }
+        }
     }
 
-    // ---------- Relay WebSocket E2EE ----------
+    // ---------- acesso de longe ----------
 
     fun updateRelayConfig(enabled: Boolean, url: String, token: String) {
         prefs.relayEnabled = enabled
         prefs.relayUrl = url.trim()
-        prefs.relayToken = token.trim()
+        prefs.relayToken = Relay.cleanPassword(token)
         publishWifi(force = true)
-        stopRelay()
-        if (enabled && prefs.relayUrl.isNotBlank()) startRelay()
+        relay.restart()
     }
 
+    /** Enquanto há relógio conectado, o processador não dorme no meio de um comando. */
     @Synchronized
-    private fun startRelay() {
-        val baseUrl = prefs.relayUrl.trim()
-        if (!prefs.relayEnabled || baseUrl.isEmpty() || prefs.revoked) {
-            PhoneState.relayStatus.value = null
-            return
-        }
-        if (relayActive) return
-        relayActive = true
-        val gen = ++relayGen
-        val token = prefs.relayToken.trim().ifBlank { null }
-        relayThread = thread(name = "wearphone-relay") {
-            var backoffMs = 2000L
-            while (relayActive && relayGen == gen) {
-                var ws: WsConnection? = null
-                var sessionRan = false
-                try {
-                    PhoneState.relayStatus.value = "Conectando…"
-                    val room = Handshake.roomId(prefs.secret)
-                    val sep = if ('?' in baseUrl) '&' else '?'
-                    val fullUrl = "${baseUrl}${sep}role=phone&room=$room"
-                    ws = WsClient.connect(
-                        fullUrl,
-                        token = token,
-                        connectTimeoutMs = 8000,
-                        readTimeoutMs = 0,
-                    )
-                    if (!relayActive || relayGen != gen) {
-                        runCatching { ws.close() }
-                        break
-                    }
-                    relaySocket = ws
-                    backoffMs = 2000L
-                    PhoneState.relayStatus.value = "Conectado ao relay"
-
-                    // Aguarda o byte de entrada do relógio antes de iniciar o Handshake (o relay não faz buffer sem o par).
-                    val knock = ws.input.read()
-                    if (knock == -1) throw EOFException("Relay encerrou conexão")
-
-                    val key = Handshake.server(ws.input, ws.output, prefs.secret)
-                    val link = SecureLink(ws.input, ws.output, "Remoto", key, isServer = true) { ws.close() }
-                    sessionRan = true
-                    Session(this@WearPhoneService, link).run()
-                } catch (t: Throwable) {
-                    if (!relayActive || relayGen != gen) break
-                    Log.w(TAG, "relay desconectado: ${t.message}")
-                    if (!sessionRan) {
-                        PhoneState.relayStatus.value = "Erro: ${t.message ?: "falha de conexão"}"
-                    }
-                } finally {
-                    if (relaySocket === ws) relaySocket = null
-                    runCatching { ws?.close() }
-                }
-
-                if (!relayActive || relayGen != gen) break
-                val waitMs = if (sessionRan) 1000L else backoffMs
-                if (!sessionRan) backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
-                try {
-                    Thread.sleep(waitMs)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-            if (relayGen == gen && !relayActive) {
-                PhoneState.relayStatus.value = null
-            }
-        }
-    }
-
-    @Synchronized
-    private fun stopRelay() {
-        relayActive = false
-        relayGen++
-        runCatching { relaySocket?.close() }
-        relaySocket = null
-        relayThread?.interrupt()
-        relayThread = null
-        sessions.filter { it.link.label == "Remoto" }.forEach { it.close() }
-        PhoneState.relayStatus.value = null
+    fun holdCpu(on: Boolean) {
+        if (on) cpuLock.acquire() else if (sessions.isEmpty() && cpuLock.isHeld) cpuLock.release()
     }
 
     // ---------- desconectar o relógio ----------
@@ -314,12 +290,12 @@ class WearPhoneService : AccessibilityService() {
     /** Fecha todos os caminhos. A chave já foi trocada em [setRevoked]. */
     private fun applyRevoked() {
         if (prefs.revoked) {
-            stopRelay()
+            relay.stop()
             stopServer()
             sessions.forEach { it.close() }
         } else {
             if (prefs.wifiEnabled) startServer()
-            if (prefs.relayEnabled && prefs.relayUrl.isNotBlank()) startRelay()
+            relay.start()
         }
         publishWifi(force = true)
     }

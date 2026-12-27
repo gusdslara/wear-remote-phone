@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -21,6 +22,8 @@ interface Link : Closeable {
     val label: String
     fun send(type: Int, payload: ByteArray = EMPTY)
     fun receive(): Packet
+    /** Há quanto tempo não chega nenhum byte do outro lado. */
+    fun idleMs(): Long = 0
 
     companion object {
         val EMPTY = ByteArray(0)
@@ -35,7 +38,10 @@ open class StreamLink(
     override val label: String,
     private val onClose: () -> Unit = {},
 ) : Link {
-    protected val inp = DataInputStream(BufferedInputStream(input, 64 * 1024))
+    @Volatile private var heardAt = System.nanoTime()
+    protected val inp = DataInputStream(BufferedInputStream(object : FilterInputStream(input) {
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) heardAt = System.nanoTime() }
+    }, 64 * 1024))
     protected val out = DataOutputStream(BufferedOutputStream(output, 64 * 1024))
     private val raw = listOf<Closeable>(input, output)
     @Volatile private var closed = false
@@ -60,6 +66,8 @@ open class StreamLink(
     /** Hooks para criptografia. Padrão: sem transformação. */
     protected open fun seal(type: Int, payload: ByteArray): ByteArray = payload
     protected open fun open(type: Int, body: ByteArray): Packet = Packet(type, body)
+
+    override fun idleMs(): Long = (System.nanoTime() - heardAt) / 1_000_000
 
     override fun close() {
         if (closed) return
@@ -151,7 +159,7 @@ object Handshake {
         val inp = DataInputStream(input)
         val out = DataOutputStream(output)
         val magic = ByteArray(4); inp.readFully(magic)
-        if (!magic.contentEquals(MAGIC)) throw IOException("não é um celular WearPhone")
+        if (!magic.contentEquals(MAGIC)) throw IOException("não é um celular com o Wear Remote Phone")
         val ns = ByteArray(16); inp.readFully(ns)
         val nc = ByteArray(16).also { rnd.nextBytes(it) }
         out.write(nc); out.write(hmac(secret, "C".toByteArray(), ns, nc)); out.flush()

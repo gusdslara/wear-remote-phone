@@ -14,9 +14,9 @@ class CapturePacer(private val fastMs: Long, private val slowMs: Long = 1000, pr
     fun wake() { same = 0 }
 }
 
-/** Esperas entre tentativas de reconexão; null = desistir. */
+/** Esperas entre tentativas de reconexão. Depois da última, continua nela: quem para é a pessoa, ao sair do app. */
 class Backoff(private val steps: List<Long> = listOf(1000, 2000, 4000, 8000, 15000)) {
     private var i = 0
-    fun next(): Long? = steps.getOrNull(i)?.also { i++ }
+    fun next(): Long = steps[i.coerceAtMost(steps.size - 1)].also { i++ }
     fun reset() { i = 0 }
 }

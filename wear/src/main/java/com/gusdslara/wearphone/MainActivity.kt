@@ -29,6 +29,8 @@ import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.SwipeToDismissBox
 import androidx.wear.input.RemoteInputIntentHelper
 import com.gusdslara.wearphone.core.Bounds
+import com.gusdslara.wearphone.core.UnlockCode
+import com.gusdslara.wearphone.core.UnlockResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -63,18 +65,12 @@ class MainVm(app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf<Side?>(null)
     /** Menu de onde se foi a Ajustes ou Apps: voltar leva de novo a ele. */
     private var origin: Side? = null
-    var unlocking by mutableStateOf(false)
-        private set
-    private var unlockJob: Job? = null
+    val lock = UnlockModel(client, viewModelScope, ::unlocked)
+    val unlocking get() = lock.working
 
     /** Tela do relógio em pixels, informada pela tela remota. */
     var size = 0f to 0f
     var round = true
-
-    init {
-        viewModelScope.launch { client.toasts.collect { unlocking = false } }
-        viewModelScope.launch { client.frame.collect { if (it?.locked == false) unlocking = false } }
-    }
 
     fun geo(v: View = view): Geo {
         val f = client.frame.value
@@ -113,12 +109,16 @@ class MainVm(app: Application) : AndroidViewModel(app) {
         go(Screen.REMOTE)
     }
 
-    fun unlock(pin: String) {
-        client.pin(pin, submit = true)
+    fun unlock(secret: String) {
+        lock.submit(secret)
         go(Screen.REMOTE)
-        unlocking = true
-        unlockJob?.cancel()
-        unlockJob = viewModelScope.launch { delay(12_000); unlocking = false }
+    }
+
+    /** Recusado ou em espera: volta para digitar, com o motivo à vista. O que se resolve na imagem fica nela. */
+    private fun unlocked(r: UnlockResult) {
+        val again = r.code == UnlockCode.REFUSED || r.code == UnlockCode.LOCKED_OUT || r.code == UnlockCode.WRONG_KIND || r.code == UnlockCode.NOT_TYPED
+        if (again && screen == Screen.REMOTE) go(Screen.PIN)
+        else if (screen != Screen.PIN) UnlockModel.text(r)?.let { client.toasts.tryEmit(it) }
     }
 
     fun launchApp(pkg: String) {
@@ -155,9 +155,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         KeyboardActivity.model = vm.text
+        KeyboardActivity.unlock = vm::unlock
         vm.round = resources.configuration.isScreenRound
         if (BuildConfig.DEBUG) {
-            intent.getStringExtra("endpoint")?.let { vm.prefs.debugEndpoint = it; vm.prefs.mode = ConnMode.WIFI }
+            intent.getStringExtra("endpoint")?.let { vm.prefs.debugEndpoint = it; vm.prefs.mode = ConnMode.valueOf(intent.getStringExtra("mode") ?: "WIFI") }
             vm.client.debugEndpoint = vm.prefs.debugEndpoint
         }
         setContent {
@@ -168,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     else SwipeToDismissBox(onDismissed = { vm.back() }, backgroundScrimColor = Tok.bg, contentScrimColor = Tok.bg) { behind ->
                         Box(Modifier.fillMaxSize().background(Tok.bg)) {
                             if (!behind) when (vm.screen) {
-                                Screen.PIN -> PinScreen(vm)
+                                Screen.PIN -> PinScreen(vm, onPassword = ::openPassword)
                                 Screen.WRITE -> WriteScreen(vm, onDictate = ::dictate, onKeyboard = ::openKeyboard)
                                 Screen.SETTINGS -> SettingsScreen(vm)
                                 Screen.APPS -> AppsScreen(vm)
@@ -204,6 +205,19 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent(this, KeyboardActivity::class.java))
     }
 
+    /**
+     * Senha da tela de bloqueio, no teclado do relógio em modo senha. Sem teclado instalado não há saída segura: o
+     * seletor do sistema guardaria a senha como texto comum.
+     */
+    private fun openPassword() {
+        if ((getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).enabledInputMethodList.isEmpty()) {
+            vm.client.toasts.tryEmit("Este relógio não tem teclado instalado")
+            return
+        }
+        awaitingInput = true
+        startActivity(Intent(this, KeyboardActivity::class.java).putExtra(KeyboardActivity.EXTRA_UNLOCK, true))
+    }
+
     private fun systemInput() {
         val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
         RemoteInputIntentHelper.putRemoteInputsExtra(
@@ -236,7 +250,7 @@ class MainActivity : ComponentActivity() {
         if (awaitingInput) {
             vm.client.paused = true
             leaving = lifecycleScope.launch { delay(INPUT_LIMIT); vm.client.disconnect() }
-        } else vm.client.disconnect()
+        } else { vm.lock.drop(); vm.client.disconnect() }
         super.onStop()
     }
 

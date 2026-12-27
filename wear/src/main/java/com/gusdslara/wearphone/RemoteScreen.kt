@@ -75,6 +75,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -83,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
 import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.Icon
@@ -365,7 +367,10 @@ fun RemoteScreen(vm: MainVm, onExit: () -> Unit = {}) {
                         if (!taken && ev.changes.any { it.pressed && !it.previousPressed }) { camera.stop(); velocity.resetTracking() }
                         if (down.size == 1) velocity.addPosition(time, Offset(down[0].x, down[0].y))
                         val pan = vm.dragMoves && vm.view.mode != ViewMode.FIT
-                        val out = router.onEvent(time, down, taken, pan)
+                        // Relógio engasgado entrega o fim do arrasto só no soltar: sem esse ponto, o gesto ficaria curto.
+                        val up = ev.changes.singleOrNull()?.takeIf { !it.pressed && it.previousPressed && it.position != it.previousPosition }
+                        val out = up?.let { router.onEvent(time, listOf(Pt(it.id.value, it.position.x, it.position.y)), false, pan) }.orEmpty() +
+                            router.onEvent(time, down, taken, pan)
                         out.forEach { touch(it) }
                         if (out.lastOrNull() == Touch.PanEnd) camera.fling(velocity.calculateVelocity())
                     }
@@ -388,7 +393,7 @@ fun RemoteScreen(vm: MainVm, onExit: () -> Unit = {}) {
                         CustomAccessibilityAction("Preencher") { change(vm.filled()); true },
                         CustomAccessibilityAction("Tela inteira") { change(View()); true },
                         CustomAccessibilityAction("Menu do celular") { open(Side.LEFT); true },
-                        CustomAccessibilityAction("Menu do WearPhone") { open(Side.RIGHT); true },
+                        CustomAccessibilityAction("Menu do relógio") { open(Side.RIGHT); true },
                     )
                 }
                 .onRotaryScrollEvent { e ->
@@ -497,7 +502,7 @@ private fun EdgeCues(geo: Geo, icons: Boolean, zooming: Boolean, shortcut: Short
         val (x, y) = spot ?: ((if (side == Side.LEFT) 28 * density else geo.w - 28 * density) to geo.h / 2)
         fun at(dy: Float = 0f) = Modifier.offset { IntOffset((x - half).roundToInt(), (y - half + dy).roundToInt()) }.size(Tok.target)
         val quick = shortcut.takeIf { side == Side.RIGHT }
-        val name = if (side == Side.LEFT) "Menu do celular" else "Menu do WearPhone"
+        val name = if (side == Side.LEFT) "Menu do celular" else "Menu do relógio"
         // Com atalho, o nó do menu sobe um lugar.
         Box(at(if (quick == null) 0f else -2 * half).semantics { contentDescription = name; role = Role.Button; onClick { onOpen(side); true } })
         if (quick != null) Box(at().semantics { contentDescription = quick.label; role = Role.Button; onClick { quick.run(); true } })
@@ -603,31 +608,36 @@ private fun Tips(vm: MainVm) {
             .clickable(interactionSource = null, indication = null, onClickLabel = "Próxima dica") { vm.nextTip() },
     ) {
         val side = maxWidth
+        // Relógio pequeno ou letra grande: texto menor e sem os pontos, para o botão continuar dentro do círculo.
+        val tight = maxHeight < 220.dp * LocalDensity.current.fontScale
+        val body = if (tight) Tok.label else Tok.body
         Column(
             Modifier.fillMaxSize().padding(horizontal = side * 0.12f),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(Tok.gapSm, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(if (tight) Tok.gapXs else Tok.gapSm, Alignment.CenterVertically),
         ) {
             Text(
                 when (tip) { Tip.TOUCH -> "Toque para usar"; Tip.MENUS -> "Menus nas bordas"; Tip.ZOOM -> "Pinça para ampliar" },
-                style = Tok.title, color = Tok.text, textAlign = TextAlign.Center,
+                style = if (tight) Tok.body else Tok.title, color = Tok.text, textAlign = TextAlign.Center,
             )
             when (tip) {
-                Tip.TOUCH -> Text("A tela toda é do celular, até a parte de baixo.", style = Tok.body, color = Tok.text, textAlign = TextAlign.Center)
-                Tip.ZOOM -> Text("Dois dedos também movem a imagem. O bezel amplia girando.", style = Tok.body, color = Tok.text, textAlign = TextAlign.Center)
+                Tip.TOUCH -> Text("A tela toda é do celular, até a parte de baixo.", style = body, color = Tok.text, textAlign = TextAlign.Center)
+                Tip.ZOOM -> Text(if (tight) "O bezel também amplia." else "Dois dedos também movem a imagem. O bezel amplia girando.", style = body, color = Tok.text, textAlign = TextAlign.Center)
                 Tip.MENUS -> {
                     val nudge = remember { Animatable(0f) }
                     if (!still) LaunchedEffect(Unit) { repeat(3) { delay(400); nudge.animateTo(1f, tween(Tok.NORMAL)); nudge.animateTo(0f, tween(Tok.NORMAL)) } }
-                    TipSide(Lucide.ChevronsRight, "Esquerda: voltar, início e apps", Side.LEFT) { nudge.value }
-                    TipSide(Lucide.ChevronsLeft, "Direita: escrever, zoom e ajustes", Side.RIGHT) { nudge.value }
+                    TipSide(Lucide.ChevronsRight, if (tight) "Voltar, início e apps" else "Esquerda: voltar, início e apps", Side.LEFT, body) { nudge.value }
+                    TipSide(Lucide.ChevronsLeft, if (tight) "Escrever e ajustes" else "Direita: escrever, zoom e ajustes", Side.RIGHT, body) { nudge.value }
                 }
             }
-            if (total > 1) Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
+            if (total > 1 && !tight) Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapXs)) {
                 repeat(total) { k -> Canvas(Modifier.size(6.dp)) { drawCircle(if (k == total - vm.tips.size) Tok.accent else Tok.muted) } }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Tok.gapSm)) {
-                if (!last) RoundAction(Lucide.X, "Pular dicas", Tok.target) { vm.showTips(false) }
-                if (last) PillButton(Lucide.Check, "Entendi", primary = true) { vm.nextTip() }
+                if (tight) RoundAction(if (last) Lucide.Check else Lucide.ArrowRight, if (last) "Entendi" else "Próxima", Tok.target) { vm.nextTip() }
+                else if (!last) RoundAction(Lucide.X, "Pular dicas", Tok.target) { vm.showTips(false) }
+                if (tight) Unit
+                else if (last) PillButton(Lucide.Check, "Entendi", primary = true) { vm.nextTip() }
                 else PillButton(Lucide.ArrowRight, "Próxima", primary = true) { vm.nextTip() }
             }
         }
@@ -636,11 +646,11 @@ private fun Tips(vm: MainVm) {
 
 /** Uma borda e o que sai dela; a seta mostra o sentido do gesto. */
 @Composable
-private fun TipSide(icon: ImageVector, text: String, side: Side, nudge: () -> Float) {
+private fun TipSide(icon: ImageVector, text: String, side: Side, style: TextStyle, nudge: () -> Float) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tok.gapSm)) {
         val arrow = @Composable { Icon(icon, null, tint = Tok.accent, modifier = Modifier.size(Tok.iconLg).graphicsLayer { translationX = nudge() * side.inward * 6.dp.toPx() }) }
         if (side == Side.LEFT) arrow()
-        Text(text, style = Tok.body, color = Tok.text, textAlign = if (side == Side.LEFT) TextAlign.Start else TextAlign.End, modifier = Modifier.weight(1f))
+        Text(text, style = style, color = Tok.text, textAlign = if (side == Side.LEFT) TextAlign.Start else TextAlign.End, modifier = Modifier.weight(1f))
         if (side == Side.RIGHT) arrow()
     }
 }

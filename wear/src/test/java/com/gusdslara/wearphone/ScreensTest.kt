@@ -2,6 +2,7 @@ package com.gusdslara.wearphone
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
@@ -45,7 +47,14 @@ import com.gusdslara.wearphone.core.Msg
 import com.gusdslara.wearphone.core.Packet
 import com.gusdslara.wearphone.core.TextBuf
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.LockKind
+import com.gusdslara.wearphone.core.UnlockCode
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockResult
+import com.gusdslara.wearphone.core.UnlockState
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 import org.junit.Assert.assertEquals
@@ -55,6 +64,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -67,6 +77,7 @@ class ScreensTest {
 
     /** O que chegou ao celular, sem os pedidos de imagem. */
     private val sent = CopyOnWriteArrayList<Int>()
+    private val unlocks = CopyOnWriteArrayList<UnlockMsg>()
     private lateinit var vm: MainVm
     private var side by mutableStateOf(225)
     private var font by mutableStateOf(1f)
@@ -75,15 +86,20 @@ class ScreensTest {
         vm = MainVm(ApplicationProvider.getApplicationContext())
         vm.showTips(false)
         vm.view = View()
-        vm.client.link = object : Link {
-            override val label = "teste"
-            override fun send(type: Int, payload: ByteArray) { if (type != Msg.REQ_FRAME) sent += type }
-            override fun receive(): Packet = error("não usado")
-            override fun close() = Unit
-        }
+        vm.client.link = newLink()
         vm.client.info.value = Info(1080, 2400, true, false, false, "Celular", Feature.ALL)
         vm.client.state.value = ConnState(Status.CONNECTED)
         vm.client.frame.value = frame()
+    }
+
+    private fun newLink() = object : Link {
+        override val label = "teste"
+        override fun send(type: Int, payload: ByteArray) {
+            if (type == Msg.UNLOCK) unlocks += UnlockMsg.decode(payload)
+            if (type != Msg.REQ_FRAME) sent += type
+        }
+        override fun receive(): Packet = error("não usado")
+        override fun close() = Unit
     }
 
     private fun frame(locked: Boolean = false, on: Boolean = true) =
@@ -113,35 +129,158 @@ class ScreensTest {
 
     // ---- toques ----
 
-    @Test fun oneFingerWorksOnTheImageAndOnTheButtons() {
-        show { RemoteScreen(vm) }
-        watch.performTouchInput { down(center); up() }
-        assertEquals(listOf(Msg.GESTURE), settled())
-        rule.onNodeWithContentDescription("Preencher").performClick()
+    /** Arrasta da borda [side] até o meio, como um dedo. */
+    private fun pull(side: Side) {
+        watch.performTouchInput {
+            val x0 = if (side == Side.LEFT) 10f else width - 10f
+            down(Offset(x0, centerY))
+            for (i in 1..8) { advanceEventTime(16); moveTo(Offset(x0 + side.inward * i * width * 0.06f, centerY + i)) }
+            up()
+        }
         rule.waitForIdle()
-        assertEquals(ViewMode.FILL, vm.view.mode)
-        assertEquals(listOf(Msg.GESTURE), settled())
     }
 
-    @Test fun fingerOnAButtonPlusFingerOnTheImageDoNothing() {
+    @Test fun everyPointOfTheImageIsThePhones() {
         vm.client.field.value = FieldInfo(true)
         show { RemoteScreen(vm) }
-        for (label in listOf("Preencher", "Ações", "Escrever")) for (buttonFirst in listOf(true, false)) for (buttonUpFirst in listOf(true, false)) {
-            val b = rule.onNodeWithContentDescription(label).rect().center - watch.rect().topLeft
+        var n = 0
+        for (mode in listOf(View(), vm.filled(), View(ViewMode.FREE, 4f))) {
+            rule.runOnIdle { vm.view = mode }
+            rule.waitForIdle()
+            val w = watch.rect().width
+            // Em toda a altura e nos cantos onde ficavam os botões.
+            for (x in listOf(0.03f, 0.2f, 0.5f, 0.8f, 0.97f)) for (y in listOf(0.03f, 0.2f, 0.5f, 0.8f, 0.9f, 0.97f)) {
+                if (hypot(x - 0.5f, y - 0.5f) > 0.49f || vm.geo().hit(x * w, y * w) == null) continue
+                watch.performTouchInput { down(Offset(x * w, y * w)); up() }
+                n++
+                assertEquals("${mode.mode} em $x, $y", List(n) { Msg.GESTURE }, settled())
+                assertEquals(Screen.REMOTE, vm.screen)
+                assertEquals(null, vm.panel)
+            }
+        }
+        assertTrue("poucos pontos: $n", n > 30)
+    }
+
+    @Test fun eachEdgeOpensItsMenuWithoutTouchingThePhone() {
+        show { RemoteScreen(vm) }
+        pull(Side.LEFT)
+        assertEquals(Side.LEFT, vm.panel)
+        assertEquals(emptyList<Int>(), settled())
+        rule.onNodeWithText("Voltar").performClick()
+        assertEquals(listOf(Msg.ACTION), settled())
+        assertEquals(null, vm.panel)
+        pull(Side.RIGHT)
+        assertEquals(Side.RIGHT, vm.panel)
+        rule.onNodeWithText("Preencher").performClick()
+        rule.waitForIdle()
+        assertEquals(ViewMode.FILL, vm.view.mode)
+        assertEquals(null, vm.panel)
+        assertEquals(listOf(Msg.ACTION), settled())
+    }
+
+    /** Com a tela engasgada, o fim do arrasto só chega junto com o soltar. */
+    @Test fun positionThatComesWithTheReleaseCounts() {
+        show { RemoteScreen(vm) }
+        watch.performTouchInput {
+            down(Offset(8f, centerY)); advanceEventTime(23); moveTo(Offset(36f, centerY)); advanceEventTime(23); moveTo(Offset(64f, centerY))
+            advanceEventTime(170); updatePointerTo(0, Offset(width * 0.5f, centerY)); up()
+        }
+        rule.waitForIdle()
+        assertEquals(Side.LEFT, vm.panel)
+        assertEquals(emptyList<Int>(), settled())
+    }
+
+    @Test fun menusOpenOverAZoomedImageToo() {
+        vm.view = View(ViewMode.FREE, 4f)
+        show { RemoteScreen(vm) }
+        for (s in Side.entries) {
+            pull(s)
+            assertEquals(s, vm.panel)
+            watch.performTouchInput { down(Offset(if (s == Side.LEFT) width * 0.9f else width * 0.1f, centerY)); up() } // fora das linhas
+            rule.waitForIdle()
+            assertEquals(null, vm.panel)
+        }
+        assertEquals(emptyList<Int>(), settled())
+    }
+
+    @Test fun menuClosesBySwipingBack() {
+        show { RemoteScreen(vm) }
+        pull(Side.LEFT)
+        watch.performTouchInput { down(Offset(width * 0.8f, height * 0.5f)); for (i in 1..8) { advanceEventTime(16); moveTo(Offset(width * (0.8f - i * 0.07f), height * 0.5f)) }; up() }
+        rule.waitForIdle()
+        assertEquals(null, vm.panel)
+        assertEquals(emptyList<Int>(), settled())
+    }
+
+    @Test fun goingBackFromSettingsReturnsToTheMenu() {
+        show { if (vm.screen == Screen.REMOTE) RemoteScreen(vm) }
+        pull(Side.RIGHT)
+        rule.onNodeWithText("Ajustes").performClick()
+        rule.waitForIdle()
+        assertEquals(Screen.SETTINGS, vm.screen)
+        rule.runOnIdle { vm.back() }
+        rule.waitForIdle()
+        assertEquals(Side.RIGHT, vm.panel)
+        rule.onNodeWithText("Ajustes").assertIsDisplayed()
+    }
+
+    @Test fun screenReaderOpensTheMenusWithoutTheGesture() {
+        for (mode in listOf(View(), View(ViewMode.FREE, 4f))) {
+            vm.view = mode
+            if (mode.mode == ViewMode.FIT) show { RemoteScreen(vm) } else rule.waitForIdle()
+            for ((name, s) in listOf("Menu do celular" to Side.LEFT, "Menu do relógio" to Side.RIGHT)) {
+                val node = rule.onNodeWithContentDescription(name).fetchSemanticsNode()
+                rule.runOnIdle { node.config[SemanticsActions.OnClick].action!!() }
+                rule.waitForIdle()
+                assertEquals(s, vm.panel)
+                rule.runOnIdle { vm.panel = null }
+                pull(s) // assenta aberto de novo e fecha tocando fora
+                watch.performTouchInput { down(Offset(if (s == Side.LEFT) width * 0.9f else width * 0.1f, centerY)); up() }
+                rule.waitForIdle()
+            }
+        }
+    }
+
+    @Test fun edgeDragWithoutConnectionLeavesTheApp() {
+        vm.client.state.value = ConnState(Status.ERROR, "Sem rede", reason = Cause.NETWORK)
+        var left = 0
+        show { RemoteScreen(vm) { left++ } }
+        pull(Side.RIGHT)
+        assertEquals(0, left)
+        pull(Side.LEFT)
+        assertEquals(1, left)
+        assertEquals(null, vm.panel)
+    }
+
+    @Test fun fingerOnTheShortcutPlusFingerOnTheImageDoNothing() {
+        vm.client.field.value = FieldInfo(true)
+        show { RemoteScreen(vm) }
+        for (shortcutFirst in listOf(true, false)) for (firstUp in listOf(1, 2)) {
+            val b = rule.onNodeWithContentDescription("Escrever").rect().center - watch.rect().topLeft
             watch.performTouchInput {
                 val image = center + Offset(4f, 4f)
-                down(if (buttonFirst) 1 else 2, if (buttonFirst) b else image)
+                down(1, if (shortcutFirst) b else image)
                 advanceEventTime(60)
-                down(if (buttonFirst) 2 else 1, if (buttonFirst) image else b)
+                down(2, if (shortcutFirst) image else b)
                 advanceEventTime(60)
-                up(if (buttonUpFirst) 1 else 2)
+                up(firstUp)
                 advanceEventTime(60)
-                up(if (buttonUpFirst) 2 else 1)
+                up(3 - firstUp)
             }
-            assertEquals(label, emptyList<Int>(), settled())
-            assertEquals(label, Screen.REMOTE, vm.screen)
-            assertEquals(label, ViewMode.FIT, vm.view.mode)
+            assertEquals(emptyList<Int>(), settled())
+            assertEquals(Screen.REMOTE, vm.screen)
+            assertEquals(ViewMode.FIT, vm.view.mode)
         }
+    }
+
+    @Test fun shortcutBesideTheImageOpensWrite() {
+        vm.client.field.value = FieldInfo(true)
+        show { if (vm.screen == Screen.REMOTE) RemoteScreen(vm) }
+        val b = rule.onNodeWithContentDescription("Escrever").rect().center - watch.rect().topLeft
+        watch.performTouchInput { down(b); up() }
+        rule.waitForIdle()
+        assertEquals(Screen.WRITE, vm.screen)
+        assertTrue(Msg.GESTURE !in settled())
     }
 
     @Test fun oldImageDoesNotTakeTouches() {
@@ -159,6 +298,88 @@ class ScreensTest {
 
     // ---- controles ----
 
+    // ---- desbloquear ----
+
+    private fun answer(code: UnlockCode, kind: LockKind = LockKind.PIN, wait: Int = 0, id: Int = asked) {
+        rule.runOnIdle { runBlocking { vm.client.unlocks.emit(UnlockState(id, UnlockResult(code, kind, wait))) } }
+        rule.waitForIdle()
+    }
+    private val asked get() = unlocks.last().id
+    /** O relógio do Robolectric só anda quando se pede. */
+    private fun pass(ms: Long) { shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS); rule.waitForIdle() }
+    private fun waitUnlock(n: Int) = rule.waitUntil(5000) { pass(100); unlocks.size >= n }
+
+    @Test fun pinGoesOutAndRefusalComesBackToTheKeypad() {
+        vm.go(Screen.PIN)
+        show { if (vm.screen == Screen.PIN) PinScreen(vm) {} }
+        for (d in "1234") rule.onNodeWithContentDescription("$d").performClick()
+        rule.onNodeWithContentDescription("Confirmar").performClick()
+        waitUnlock(1)
+        assertEquals("1234", unlocks.single().secret)
+        assertTrue(vm.unlocking && vm.screen == Screen.REMOTE)
+        answer(UnlockCode.WORKING)
+        assertTrue(vm.unlocking)
+        answer(UnlockCode.REFUSED)
+        assertEquals(Screen.PIN, vm.screen)
+        assertTrue(!vm.unlocking)
+        rule.onNodeWithText("PIN incorreto").assertIsDisplayed()
+        // Recusado não sai de novo sozinho.
+        pass(5000)
+        assertEquals(1, unlocks.size)
+    }
+
+    @Test fun droppedLinkRepeatsTheSameRequest() {
+        vm.unlock("Ab#1")
+        waitUnlock(1)
+        answer(UnlockCode.WORKING)
+        vm.client.link = newLink()
+        waitUnlock(2)
+        assertEquals(1, unlocks.map { it.id }.distinct().size)
+        answer(UnlockCode.OPEN)
+        assertTrue(!vm.unlocking)
+    }
+
+    @Test fun phoneWithPasswordAsksForTheKeyboard() {
+        var opened = 0
+        show { PinScreen(vm) { opened++ } }
+        answer(UnlockCode.KIND, LockKind.PASSWORD, id = 0)
+        rule.onNodeWithText("Digitar senha").performClick()
+        assertEquals(1, opened)
+        rule.onNodeWithText("Usar PIN").performClick()
+        rule.onNodeWithContentDescription("5").assertIsDisplayed()
+        // Sem dígitos, a tecla de apagar leva de volta à senha.
+        rule.onNodeWithContentDescription("Usar senha").performClick()
+        rule.onNodeWithText("Digitar senha").assertIsDisplayed()
+    }
+
+    @Test fun lockoutCountsDownAndBlocksConfirming() {
+        vm.go(Screen.PIN)
+        show { PinScreen(vm) {} }
+        answer(UnlockCode.LOCKED_OUT, wait = 30, id = 0)
+        rule.onNodeWithText("Aguarde", substring = true).assertIsDisplayed()
+        rule.onNodeWithContentDescription("1").performClick()
+        rule.onNodeWithContentDescription("Confirmar").performClick()
+        assertTrue(!vm.unlocking && unlocks.isEmpty())
+    }
+
+    @Test fun oldPhoneGetsTheOldMessage() {
+        vm.client.info.value = Info(1080, 2400, true, true, false, "Celular", Feature.TEXT_EDIT)
+        vm.unlock("1234")
+        assertTrue(Msg.PIN in settled())
+        assertTrue(unlocks.isEmpty())
+    }
+
+    @Test fun unlockScreensFitTheCircle() {
+        show { PinScreen(vm) {} }
+        for (s in listOf(192, 225, 240)) for (f in listOf(1f, 1.24f)) {
+            side = s; font = f
+            rule.waitForIdle()
+            for (k in listOf("1", "3", "Usar senha", "Confirmar")) rule.onNodeWithContentDescription(k).rect().let { assertInCircle(k, it, it.height / 2) }
+        }
+        answer(UnlockCode.KIND, LockKind.PASSWORD, id = 0)
+        for (s in listOf(192, 225, 240)) { side = s; rule.waitForIdle(); rule.onNodeWithText("Usar PIN").assertIsDisplayed() }
+    }
+
     @Test fun lockedPhoneOffersOnlyUnlock() {
         vm.client.field.value = FieldInfo(true, true)
         vm.client.frame.value = frame(locked = true)
@@ -170,22 +391,52 @@ class ScreensTest {
         rule.onAllNodesWithContentDescription("Desbloquear").assertCountEquals(0)
     }
 
-    @Test fun zoomButtonsComeOnlyWhenAskedFor() {
+    @Test fun zoomButtonsKeepTheMenuOpen() {
         show { RemoteScreen(vm) }
-        rule.onNodeWithContentDescription("Preencher").performClick()
-        rule.onNodeWithContentDescription("Tela inteira").assertIsDisplayed()
         rule.onAllNodesWithContentDescription("Ampliar").assertCountEquals(0)
-        watch.performTouchInput { down(Offset(centerX, height - 8f)); up() }
-        rule.onNodeWithContentDescription("Ampliar").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Reduzir").assertIsDisplayed()
+        pull(Side.RIGHT)
+        val before = vm.geo().zoom
+        rule.onNodeWithContentDescription("Ampliar").performClick()
+        rule.waitForIdle()
+        assertTrue(vm.geo().zoom > before)
+        assertEquals(Side.RIGHT, vm.panel)
         assertEquals(emptyList<Int>(), settled())
     }
 
-    @Test fun tipsHideTheControls() {
+    @Test fun tipsComeOneByOneAndHideTheShortcuts() {
+        vm.client.field.value = FieldInfo(true)
         vm.showTips(true)
         show { RemoteScreen(vm) }
         rule.onNodeWithText("Toque para usar").assertIsDisplayed()
-        rule.onAllNodesWithContentDescription("Ações").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Escrever").assertCountEquals(0)
+        rule.onNodeWithText("Próxima").performClick()
+        rule.onNodeWithText("Menus nas bordas").assertIsDisplayed()
+        pull(Side.LEFT) // fazer o gesto de verdade também conta como visto
+        assertEquals(Side.LEFT, vm.panel)
+        assertEquals(listOf(Tip.ZOOM), vm.tips)
+        assertEquals(emptyList<Int>(), settled())
+    }
+
+    @Test fun whoSawTheOldTipsSeesOnlyTheNewOne() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("wearphone", 0).edit().remove("tipsSeen").putBoolean("tips", true).commit()
+        assertEquals(listOf(Tip.MENUS), MainVm(app).tips)
+    }
+
+    @Test fun tipsFitTheCircle() {
+        vm.showTips(true)
+        show { RemoteScreen(vm) }
+        for (button in listOf("Próxima", "Próxima", "Entendi")) {
+            for ((d, f) in watches) {
+                side = d; font = f
+                rule.waitForIdle()
+                val b = rule.onNode(hasText(button) or hasContentDescription(button)).rect()
+                assertInCircle(button, b, b.height / 2)
+            }
+            rule.onNode(hasText(button) or hasContentDescription(button)).performClick()
+            rule.waitForIdle()
+        }
+        assertTrue(vm.tips.isEmpty())
     }
 
     @Test fun labelledButtonIsReadOnce() {
@@ -219,21 +470,24 @@ class ScreensTest {
 
     private val watches = listOf(192 to 1f, 213 to 1f, 225 to 1f, 240 to 1f, 192 to 1.3f)
 
-    @Test fun menuTilesFitTheCircle() {
-        show { MenuScreen(vm) }
-        for ((d, f) in watches) {
+    @Test fun menuRowsFitTheCircle() {
+        show { RemoteScreen(vm) }
+        for ((s, names) in listOf(Side.LEFT to listOf("Início", "Voltar", "Apps"), Side.RIGHT to listOf("Reduzir", "Ampliar", "Escrever", "Preencher"))) for ((d, f) in watches) {
             side = d; font = f
             rule.waitForIdle()
-            val tiles = listOf("Voltar", "Início", "Apps", "Escrever").map { it to rule.onNodeWithText(it).rect() }
-            for ((label, b) in tiles) assertInCircle(label, b, 48f)
-            for ((label, _) in tiles) {
-                val out = ArrayList<TextLayoutResult>()
-                rule.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(out)
-                assertTrue("$label cortado em $d, fonte $f", !out[0].hasVisualOverflow)
+            if (vm.panel == null) pull(s)
+            assertEquals(s, vm.panel)
+            for (name in names) {
+                val node = if (name == "Reduzir" || name == "Ampliar") rule.onNodeWithContentDescription(name) else rule.onNodeWithText(name)
+                val b = node.rect()
+                // Da linha importa o que se vê: ícone e texto. A folga em volta do texto é transparente.
+                val seen = if (name == "Reduzir" || name == "Ampliar") b else rule.onNodeWithText(name, useUnmergedTree = true).rect()
+                assertInCircle(name, seen, seen.height / 2)
+                assertTrue("$name pequeno em $d: ${b.height}", b.height >= 2 * 44f)
             }
-            val all = tiles.map { it.second }.reduce { a, b -> Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)) }
-            val c = all.center - watch.rect().center
-            assertTrue("grade fora do centro em $d: $c", abs(c.x) <= 2f && abs(c.y) <= 2f)
+            rule.runOnIdle { vm.panel = null }
+            side = d + 1 // refaz a tela com o menu fechado
+            rule.waitForIdle()
         }
     }
 

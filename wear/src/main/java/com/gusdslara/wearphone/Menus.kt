@@ -50,7 +50,7 @@ fun phoneMenu(vm: MainVm, locked: Boolean, fluid: Boolean, close: () -> Unit, on
         MenuRow.One(Lucide.Camera, "Captura de tela") { act(Act.SCREENSHOT) },
         MenuRow.One(Lucide.Zap, "Modo fluido", detail = if (fluid) "Ligado" else "Pede permissão no celular") { act(if (fluid) Act.FLUID_OFF else Act.FLUID_ON) },
         MenuRow.One(Lucide.Power, "Menu de energia") { act(Act.POWER_DIALOG) },
-        MenuRow.One(Lucide.LogOut, "Sair do WearPhone") { onExit() },
+        MenuRow.One(Lucide.LogOut, "Sair do app") { onExit() },
     ), FIRST)
 }
 
@@ -81,6 +81,6 @@ fun watchMenu(
         }
     }
     if (mode == ViewMode.FREE) rows += fill
-    rows += MenuRow.One(Lucide.LogOut, "Sair do WearPhone") { onExit() }
-    return MenuSpec("Menu do WearPhone", rows, FIRST)
+    rows += MenuRow.One(Lucide.LogOut, "Sair do app") { onExit() }
+    return MenuSpec("Menu do relógio", rows, FIRST)
 }

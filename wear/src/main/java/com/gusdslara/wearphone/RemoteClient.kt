@@ -8,15 +8,18 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.DataMapItem
+import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
 import com.gusdslara.wearphone.core.AppEntry
 import com.gusdslara.wearphone.core.Backoff
 import com.gusdslara.wearphone.core.Codec
+import com.gusdslara.wearphone.core.Deadlines
 import com.gusdslara.wearphone.core.Feature
 import com.gusdslara.wearphone.core.FieldInfo
 import com.gusdslara.wearphone.core.Frame
@@ -27,12 +30,19 @@ import com.gusdslara.wearphone.core.Hello
 import com.gusdslara.wearphone.core.Info
 import com.gusdslara.wearphone.core.Link
 import com.gusdslara.wearphone.core.Msg
+import com.gusdslara.wearphone.core.Published
+import com.gusdslara.wearphone.core.Relay
+import com.gusdslara.wearphone.core.RelayProblem
 import com.gusdslara.wearphone.core.SecureLink
 import com.gusdslara.wearphone.core.StreamLink
 import com.gusdslara.wearphone.core.TextEditMsg
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockState
 import com.gusdslara.wearphone.core.WearPhone
 import com.gusdslara.wearphone.core.WsClient
+import com.gusdslara.wearphone.core.pickPublished
+import com.gusdslara.wearphone.core.relayProblem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,6 +62,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.Closeable
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
@@ -96,6 +107,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     val toasts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val field = MutableStateFlow(FieldInfo.NONE)
     val texts = MutableSharedFlow<TextState>(extraBufferCapacity = 16)
+    val unlocks = MutableSharedFlow<UnlockState>(extraBufferCapacity = 16)
     /** Falhas da última tentativa, com termos técnicos (Ajustes, Detalhes). */
     val details = MutableStateFlow("")
     val editsText get() = Feature.has(info.value?.features ?: 0, Feature.TEXT_EDIT)
@@ -117,6 +129,11 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     private var lastBaseAt = 0L
     private val networkBack = Channel<Unit>(Channel.CONFLATED)
     var mode: ConnMode = ConnMode.AUTO
+    /** O que está sendo aberto agora: desistir fecha o socket em vez de esperar o prazo dele. */
+    @Volatile private var opening: Closeable? = null
+    @Volatile private var linkNetwork: Network? = null
+    /** Senha que o servidor recusou, e até quando não insistir com ela. */
+    @Volatile private var refused: Pair<String, Long>? = null
 
     private data class PhoneConfig(
         val ip: String?,
@@ -138,10 +155,13 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
 
     fun connect(m: ConnMode = mode) {
         mode = m
-        job?.cancel()
+        val old = job
+        old?.cancel()
         closeLink()
         forgetImage()
-        job = scope.launch(Dispatchers.IO) { run() }
+        refused = null
+        // Uma por vez: a tentativa anterior, terminando atrasada, fecharia a conexão desta.
+        job = scope.launch(Dispatchers.IO) { old?.join(); run() }
     }
 
     /** A pessoa desistiu de esperar. */
@@ -176,29 +196,36 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     /** Abertura nova: a tela de antes já não é a do celular. */
     private fun forgetImage() { frame.value = null; base.value = null }
 
-    /** Conecta e, se a conexão cair depois de ter funcionado, tenta de novo sozinho por cerca de 30 s. */
+    /** Conecta e, se a conexão cair depois de ter funcionado, tenta de novo sozinho enquanto o app estiver aberto. */
     private suspend fun run() {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { networkBack.trySend(Unit) }
+            override fun onLost(network: Network) = networkLost(network)
         }
         runCatching { cm.registerDefaultNetworkCallback(cb) }
         try {
             val backoff = Backoff()
             var worked = false
-            step("Conectando…")
+            state.value = ConnState(Status.CONNECTING, message = "Conectando…")
             while (true) {
                 val failure = attempt { worked = true; backoff.reset() }
                 details.value = failure.detail
                 Log.i(TAG, "sem conexão: ${failure.reason}" + if (BuildConfig.DEBUG) " (${failure.detail})" else "")
-                val wait = if (worked && !needsPerson(failure.reason)) backoff.next() else null
-                if (wait == null) {
+                if (givesUp(failure.reason, mode, worked)) {
                     state.value = ConnState(Status.ERROR, message = failure.reason.text, reason = failure.reason)
-                    return
+                    if (failure.reason == Cause.FORGOTTEN || failure.reason == Cause.REVOKED) return
+                    // O aviso fica, com o botão de tentar, e por trás a conexão ainda pode voltar sozinha: o celular
+                    // que liga a internet, o serviço que é ativado, a senha que é corrigida.
+                    worked = false
+                    networkBack.tryReceive()
+                    delay(QUIET_RETRY)
+                    withTimeoutOrNull(QUIET_RETRY * 2) { networkBack.receive() }
+                    continue
                 }
                 state.value = ConnState(Status.RECONNECTING, message = "Reconectando…")
                 networkBack.tryReceive()
-                if (withTimeoutOrNull(wait) { networkBack.receive() } != null) backoff.reset()
+                if (withTimeoutOrNull(backoff.next()) { networkBack.receive() } != null) backoff.reset()
             }
         } finally {
             runCatching { cm.unregisterNetworkCallback(cb) }
@@ -206,7 +233,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     }
 
     private fun step(message: String) {
-        if (state.value.status != Status.RECONNECTING) state.value = ConnState(Status.CONNECTING, message = message)
+        if (state.value.status != Status.RECONNECTING && state.value.status != Status.ERROR) state.value = ConnState(Status.CONNECTING, message = message)
     }
 
     /** Abre a conexão e a atende até cair. Sempre termina dizendo por quê. */
@@ -220,10 +247,11 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
                 ConnMode.AUTO -> openAuto()
             }
         } catch (e: Exception) {
-            closeLink()
             currentCoroutineContext().ensureActive()
+            closeLink()
             return e.asLinkException(mode.label)
         }
+        if (!currentCoroutineContext().isActive) { l.close(); currentCoroutineContext().ensureActive() }
         link = l
         return try { serve(l, onUp) } finally {
             l.close()
@@ -243,11 +271,13 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
         val answered = AtomicBoolean(false)
         val silent = AtomicBoolean(false)
         fun up() {
-            if (answered.compareAndSet(false, true)) { onUp(); state.value = ConnState(Status.CONNECTED, l.label) }
+            if (answered.compareAndSet(false, true)) { onUp(); state.value = ConnState(Status.CONNECTED, l.label); Log.i(TAG, "conectado: ${l.label}") }
         }
         val helpers = launch {
             // Se o serviço do celular estiver desligado, ninguém responde.
             launch { delay(7000); if (!answered.get()) { silent.set(true); l.close() } }
+            // PING sai a cada 5 s. O Bluetooth não tem limite de leitura, e um envio preso não acusa a queda.
+            launch { while (isActive) { delay(1000); if (l.idleMs() > SILENCE) { l.close(); break } } }
             launch {
                 var n = 0
                 while (isActive) {
@@ -273,13 +303,15 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
                     Msg.TOAST -> toasts.tryEmit(Codec.readStr(p.payload))
                     Msg.APPS -> apps.value = Codec.readApps(p.payload)
                     Msg.FIELD -> field.value = FieldInfo.decode(p.payload)
+                    Msg.UNLOCK_STATE -> unlocks.tryEmit(UnlockState.decode(p.payload))
                     Msg.TEXT_STATE -> texts.tryEmit(TextState.decode(p.payload))
                 }
             }
             @Suppress("UNREACHABLE_CODE") error("")
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            if (silent.get()) LinkException(Cause.SERVICE_OFF, "${l.label}: conectou, mas o celular não respondeu")
+            // No Wi‑Fi e no Remoto o serviço já se identificou: silêncio ali é rede, não serviço desligado.
+            if (silent.get() && l.label == LABEL_BT) LinkException(Cause.SERVICE_OFF, "${l.label}: conectou, mas o celular não respondeu")
             else LinkException(Cause.NETWORK, "${l.label}: conexão perdida (${e.message ?: e.javaClass.simpleName})")
         } finally {
             helpers.cancel()
@@ -295,8 +327,8 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
             step(message)
             block()
         } catch (e: Exception) {
-            closeLink()
             currentCoroutineContext().ensureActive()
+            closeLink()
             failures += e.asLinkException(name)
             null
         }
@@ -356,6 +388,7 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     fun gesture(g: Gesture) = sendAsync(Msg.GESTURE, g.encode())
     fun action(a: Int) = sendAsync(Msg.ACTION, Codec.int(a))
     fun pin(digits: String, submit: Boolean = true) = sendAsync(Msg.PIN, Codec.pin(digits, submit))
+    fun unlock(m: UnlockMsg) = sendAsync(Msg.UNLOCK, m.encode())
     fun text(s: String) = sendAsync(Msg.TEXT, Codec.str(s))
     fun watchText(on: Boolean) = sendAsync(Msg.TEXT_GET, Codec.bool(on))
     fun editText(e: TextEditMsg) = sendAsync(Msg.TEXT_EDIT, e.encode())
@@ -371,9 +404,14 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
         try { l.send(type, payload) } catch (e: Exception) { Log.w(TAG, "envio falhou: ${e.message}") }
     }
 
+    private fun networkLost(n: Network) { if (n == linkNetwork) link?.close() }
+
     private fun closeLink() {
+        opening?.let { runCatching { it.close() } }
+        opening = null
         link?.close()
         link = null
+        linkNetwork = null
         wifiCallback?.let { cb ->
             runCatching { (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) }
         }
@@ -384,15 +422,22 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
 
     private suspend fun readPhoneConfig(): PhoneConfig {
         val prefs = WearPrefs(ctx)
+        debugConfig()?.let { return it }
         val map = runCatching {
-            val uri = Uri.Builder().scheme("wear").path(WearPhone.PATH_WIFI).build()
-            val items = Wearable.getDataClient(ctx).getDataItems(uri).await()
-            try {
-                items.firstOrNull()?.let { DataMapItem.fromDataItem(it).dataMap }
-            } finally {
-                items.release()
+            withTimeout(3000) {
+                val uri = Uri.Builder().scheme("wear").path(WearPhone.PATH_WIFI).build()
+                val items = Wearable.getDataClient(ctx).getDataItems(uri).await()
+                val all = try {
+                    items.map { i -> DataMapItem.fromDataItem(i).dataMap.let { Published(i.uri.host, it.getLong("at", 0), it) } }
+                } finally {
+                    items.release()
+                }
+                // Trocou de celular: a configuração do antigo continua guardada no relógio.
+                val near = if (all.size > 1) runCatching { phones() }.getOrDefault(emptySet()).map { it.id }.toSet() else emptySet()
+                pickPublished(all, near)
             }
         }.getOrNull()
+        currentCoroutineContext().ensureActive()
 
         if (map != null) {
             if (map.getBoolean("revoked", false)) {
@@ -424,41 +469,38 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
         )
     }
 
+    /** host|porta|segredoBase64[|servidor|senha] — só em builds de teste (emuladores sem Data Layer). */
+    var debugEndpoint: String? = null
+
+    private fun debugConfig(): PhoneConfig? = debugEndpoint?.split("|")?.takeIf { it.size >= 3 }?.let { p ->
+        PhoneConfig(p[0], p[1].toInt(), Base64.decode(p[2], 0), relayEnabled = p.size > 3, relayUrl = p.getOrElse(3) { "" }, relayToken = p.getOrElse(4) { "" })
+    }
+
+    private suspend fun phones(): Set<Node> = Wearable.getCapabilityClient(ctx)
+        .getCapability(WearPhone.CAP_PHONE, CapabilityClient.FILTER_REACHABLE).await().nodes
+
     // ---------- Bluetooth (Wear Data Layer) ----------
 
     private suspend fun openBluetooth(): Link {
         readPhoneConfig() // recusa logo se o celular desconectou este relógio
-        val nodes = Wearable.getCapabilityClient(ctx)
-            .getCapability(WearPhone.CAP_PHONE, CapabilityClient.FILTER_REACHABLE).await().nodes
+        val nodes = withTimeout(5000) { phones() }
         val node = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull()
-            ?: throw LinkException(Cause.NOT_FOUND, "Bluetooth: nenhum celular com o WearPhone ao alcance")
+            ?: throw LinkException(Cause.NOT_FOUND, "Bluetooth: nenhum celular com o Wear Remote Phone ao alcance")
         val cc = Wearable.getChannelClient(ctx)
         val ch = withTimeout(10_000) { cc.openChannel(node.id, WearPhone.PATH_STREAM).await() }
-        val inp = cc.getInputStream(ch).await()
-        val out = cc.getOutputStream(ch).await()
-        return StreamLink(inp, out, "Bluetooth") { cc.close(ch) }
+        try {
+            return withTimeout(8000) {
+                StreamLink(cc.getInputStream(ch).await(), cc.getOutputStream(ch).await(), LABEL_BT) { cc.close(ch) }
+            }
+        } catch (e: Exception) {
+            cc.close(ch) // senão o celular fica com um canal que ninguém usa
+            throw e
+        }
     }
 
     // ---------- Wi‑Fi LAN ----------
 
-    /** host|porta|segredoBase64 — usado só em builds de teste (emuladores sem Data Layer). */
-    var debugEndpoint: String? = null
-
     private suspend fun openWifi(fast: Boolean = false): Link {
-        debugEndpoint?.split("|")?.takeIf { it.size == 3 }?.let { (host, port, sec) ->
-            val sock = java.net.Socket()
-            try {
-                sock.connect(InetSocketAddress(host, port.toInt()), 5000)
-            } catch (e: Exception) {
-                runCatching { sock.close() }
-                throw LinkException(Cause.NOT_FOUND, "Wi‑Fi: sem resposta de $host (${e.message})")
-            }
-            sock.tcpNoDelay = true
-            sock.soTimeout = 8000
-            val key = Handshake.client(sock.getInputStream(), sock.getOutputStream(), android.util.Base64.decode(sec, 0))
-            sock.soTimeout = 12000 // o celular responde PONG a cada 5 s
-            return SecureLink(sock.getInputStream(), sock.getOutputStream(), "Wi‑Fi", key, isServer = false) { sock.close() }
-        }
         val cfg = readPhoneConfig()
         val ip = cfg.ip
         val port = cfg.port
@@ -468,11 +510,14 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
         val net = activeWifiNetwork() ?: requestWifi(if (fast) 3_000L else 15_000L)
         val sock = net.socketFactory.createSocket()
         try {
+            opening = sock
             sock.connect(InetSocketAddress(ip, port), if (fast) 2500 else 5000)
             sock.tcpNoDelay = true
-            sock.soTimeout = 8000
-            val key = Handshake.client(sock.getInputStream(), sock.getOutputStream(), secret)
-            sock.soTimeout = 12000 // o celular responde PONG a cada 5 s
+            // Prazo do conjunto, não de cada leitura: no Automático há outros caminhos esperando a vez.
+            val key = Deadlines.within(if (fast) 3000L else 8000L, sock::close) { Handshake.client(sock.getInputStream(), sock.getOutputStream(), secret) }
+            sock.soTimeout = 15_000 // o celular responde PONG a cada 5 s
+            linkNetwork = net
+            opening = null
             return SecureLink(sock.getInputStream(), sock.getOutputStream(), "Wi‑Fi", key, isServer = false) { sock.close() }
         } catch (e: Exception) {
             runCatching { sock.close() }
@@ -490,25 +535,47 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
         val secret = cfg.secret ?: throw LinkException(Cause.UNPAIRED, "Remoto: ainda sem a chave do celular")
         if (!cfg.relayEnabled) throw LinkException(Cause.REMOTE_OFF, "Remoto: desligado no celular")
         val baseUrl = cfg.relayUrl.ifBlank { WearPhone.DEFAULT_RELAY_URL }
-        val sep = if ('?' in baseUrl) '&' else '?'
-        val fullUrl = "${baseUrl}${sep}role=watch&room=${Handshake.roomId(secret)}"
+        val password = Relay.cleanPassword(cfg.relayToken)
+        if (password.isEmpty() && Relay.needsPassword(baseUrl)) throw LinkException(Cause.PASSWORD_MISSING, "Remoto: sem senha no celular")
+        refused?.let { (p, until) ->
+            if (p == password && SystemClock.elapsedRealtime() < until) throw LinkException(Cause.PASSWORD_WRONG, "Remoto: senha recusada há pouco")
+        }
 
-        val net = activeInternetNetwork() ?: requestWifi(10_000L)
-        val ws = try { WsClient.connect(
-            fullUrl,
-            token = cfg.relayToken.ifBlank { null },
-            socketFactory = net.socketFactory,
-            connectTimeoutMs = 8000,
-            readTimeoutMs = 25_000,
-        ) } catch (e: IOException) { throw LinkException(Cause.NETWORK, "Remoto: ${e.message}") }
+        val net = activeInternetNetwork() ?: try {
+            requestNetwork(10_000L, NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR)
+        } catch (e: TimeoutCancellationException) {
+            // Sem Wi‑Fi nem chip: a internet do celular, pelo Bluetooth, ainda serve.
+            anyInternetNetwork() ?: throw LinkException(Cause.NETWORK, "Remoto: relógio sem internet")
+        }
+        val ws = try {
+            Deadlines.withinSocket(15_000) { onSocket ->
+                WsClient.connect(
+                    Relay.url(baseUrl, "watch", secret, WearPrefs(ctx).deviceId),
+                    token = password.ifEmpty { null },
+                    socketFactory = net.socketFactory,
+                    connectTimeoutMs = 8000,
+                    readTimeoutMs = 60_000, // quem percebe o silêncio do celular é serve(), pelos dados e não pelo ping do servidor
+                    resolve = net::getAllByName,
+                    onSocket = { s -> opening = s; onSocket(s) },
+                )
+            }
+        } catch (e: IOException) {
+            val p = relayProblem(e, password.isNotEmpty())
+            if (p == RelayProblem.WRONG_PASSWORD) refused = password to SystemClock.elapsedRealtime() + 15 * 60_000L
+            throw LinkException(causeOf(p), "Remoto: ${e.message ?: e.javaClass.simpleName}")
+        }
+        opening = ws
         try {
             ws.output.write(0x01)
             ws.output.flush()
-            val key = Handshake.client(ws.input, ws.output, secret)
+            // O celular pode estar voltando de uma queda: dá tempo de ele entrar de novo.
+            val key = Deadlines.within(12_000, ws::close) { Handshake.client(ws.input, ws.output, secret) }
+            linkNetwork = net
+            opening = null
             return SecureLink(ws.input, ws.output, "Remoto", key, isServer = false) { ws.close() }
-        } catch (t: Throwable) {
+        } catch (e: IOException) {
             runCatching { ws.close() }
-            throw t
+            throw LinkException(Cause.PHONE_AWAY, "Remoto: o celular não respondeu (${e.message ?: e.javaClass.simpleName})")
         }
     }
 
@@ -534,12 +601,21 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         }
-        cm.activeNetwork?.let { if (isDirectInternet(it)) return it }
-        return cm.allNetworks.firstOrNull { isDirectInternet(it) }
+        fun valid(n: Network) = cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val all = (listOfNotNull(cm.activeNetwork) + cm.allNetworks).filter { isDirectInternet(it) }
+        // Um Wi‑Fi sem saída (hotel, roteador fora do ar) não pode esconder o chip que funciona.
+        return all.firstOrNull { valid(it) } ?: all.firstOrNull()
+    }
+
+    private fun anyInternetNetwork(): Network? {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        return cm.activeNetwork?.takeIf { cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true }
     }
 
     /** Liga o Wi‑Fi do relógio (o Wear OS desliga quando há Bluetooth) e espera a rede. */
-    private suspend fun requestWifi(timeoutMs: Long = 15_000L): Network {
+    private suspend fun requestWifi(timeoutMs: Long) = requestNetwork(timeoutMs, NetworkCapabilities.TRANSPORT_WIFI)
+
+    private suspend fun requestNetwork(timeoutMs: Long, vararg transports: Int): Network {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         return withTimeout(timeoutMs) {
             suspendCancellableCoroutine { cont ->
@@ -547,10 +623,11 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
                     override fun onAvailable(network: Network) {
                         if (cont.isActive) cont.resume(network)
                     }
+                    override fun onLost(network: Network) = networkLost(network)
                 }
                 wifiCallback = cb
                 cm.requestNetwork(
-                    NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb,
+                    NetworkRequest.Builder().apply { transports.forEach { addTransportType(it) } }.build(), cb,
                 )
                 cont.invokeOnCancellation { runCatching { cm.unregisterNetworkCallback(cb) }; wifiCallback = null }
             }
@@ -560,6 +637,10 @@ class RemoteClient(private val ctx: Context, private val scope: CoroutineScope) 
     companion object {
         private const val TAG = "WearPhoneClient"
         private const val BASE_EVERY = 3000L
+        private const val QUIET_RETRY = 5000L
+        private const val LABEL_BT = "Bluetooth"
+        /** Dois PONG perdidos, com folga para um quadro grande no Bluetooth (qualquer byte conta). */
+        private const val SILENCE = 12_000L
         private const val STEP_WIFI = "Procurando no Wi‑Fi…"
         private const val STEP_BT = "Tentando Bluetooth…"
         private const val STEP_REMOTE = "Tentando acesso remoto…"

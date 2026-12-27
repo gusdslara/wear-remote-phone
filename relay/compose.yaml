@@ -1,16 +1,33 @@
+name: wearphone-relay
+
 services:
   relay:
     build: .
+    image: wearphone-relay
+    container_name: wearphone-relay
     restart: unless-stopped
     read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    ports:
-      - "${PORT:-8787}:8787"
+    mem_limit: 192m
+    memswap_limit: 192m
+    pids_limit: 64
+    cpus: 0.5
+    logging:
+      options: { max-size: "5m", max-file: "2" }
+    # Sem "ports": só o Caddy, na mesma rede Docker, chega aqui.
+    networks:
+      - proxy
     environment:
       PORT: "8787"
       BIND: "0.0.0.0"
       WEARPHONE_MAX_ROOMS: "${WEARPHONE_MAX_ROOMS:-64}"
-      WEARPHONE_TOKEN_HASH: "${WEARPHONE_TOKEN_HASH:-}"
+      WEARPHONE_TOKEN_HASH: "${WEARPHONE_TOKEN_HASH:?gere a senha como no README}"
+      WEARPHONE_TRUSTED_PROXIES: "${WEARPHONE_TRUSTED_PROXIES:?informe a sub-rede do proxy, ex. 172.19.0.0/16}"
+
+networks:
+  proxy:
+    name: "${PROXY_NETWORK:-caddy-net}"
+    external: true

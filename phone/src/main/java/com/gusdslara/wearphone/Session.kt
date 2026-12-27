@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.util.Log
 import com.gusdslara.wearphone.core.Codec
+import com.gusdslara.wearphone.core.Deadlines
 import com.gusdslara.wearphone.core.Feature
 import com.gusdslara.wearphone.core.FieldInfo
 import com.gusdslara.wearphone.core.Frame
@@ -14,6 +15,8 @@ import com.gusdslara.wearphone.core.Link
 import com.gusdslara.wearphone.core.Msg
 import com.gusdslara.wearphone.core.TextEditMsg
 import com.gusdslara.wearphone.core.TextState
+import com.gusdslara.wearphone.core.UnlockMsg
+import com.gusdslara.wearphone.core.UnlockState
 import java.io.ByteArrayOutputStream
 import kotlin.concurrent.thread
 import kotlin.math.max
@@ -33,6 +36,7 @@ class Session(private val svc: WearPhoneService, val link: Link) {
     /** A tela Escrever do relógio está aberta: manda o conteúdo do campo quando mudar. */
     @Volatile var watchingText = false
         private set
+    val unlocks get() = Feature.has(features, Feature.UNLOCK)
     val editsText get() = Feature.has(features, Feature.TEXT_EDIT)
 
     /** Há um pedido de quadro ainda sem resposta. */
@@ -45,6 +49,9 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         if (svc.prefs.revoked) { svc.sessions.remove(this); return close() }
         PhoneState.addSession(link.label)
         svc.control.holdAwake()
+        svc.holdCpu(true)
+        // O relógio manda PING a cada 5 s: mudo por mais que isso, a conexão já não existe.
+        val watchdog = Deadlines.watch(link, SILENCE)
         val sender = thread(name = "wearphone-send") { sendLoop() }
         try {
             sendInfo()
@@ -71,6 +78,7 @@ class Session(private val svc: WearPhoneService, val link: Link) {
                         val (pin, submit) = Codec.readPin(p.payload)
                         svc.control.unlock(pin, submit)
                     }
+                    Msg.UNLOCK -> svc.control.unlock(this, UnlockMsg.decode(p.payload))
                     Msg.TEXT -> { svc.capturer.boost(); svc.control.typeText(Codec.readStr(p.payload)) }
                     Msg.TEXT_GET -> {
                         watchingText = Codec.readBool(p.payload)
@@ -86,11 +94,13 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         } catch (t: Throwable) {
             Log.i(TAG, "sessão encerrada (${link.label}): ${t.message}")
         } finally {
+            watchdog.close()
             close()
             sender.interrupt()
             svc.sessions.remove(this)
             PhoneState.removeSession(link.label)
             if (svc.sessions.isEmpty()) svc.control.releaseAwake()
+            svc.holdCpu(false)
         }
     }
 
@@ -105,6 +115,8 @@ class Session(private val svc: WearPhoneService, val link: Link) {
     fun sendField(f: FieldInfo) { if (editsText) runCatching { link.send(Msg.FIELD, f.encode()) } }
 
     fun sendText(s: TextState) { if (editsText) runCatching { link.send(Msg.TEXT_STATE, s.encode()) } }
+
+    fun sendUnlock(s: UnlockState) { if (unlocks) runCatching { link.send(Msg.UNLOCK_STATE, s.encode()) } }
 
     fun sendInfo() = runCatching { link.send(Msg.INFO, svc.info().encode()) }
 
@@ -167,5 +179,8 @@ class Session(private val svc: WearPhoneService, val link: Link) {
         )
     }
 
-    companion object { private const val TAG = "WearPhoneSession" }
+    companion object {
+        private const val TAG = "WearPhoneSession"
+        private const val SILENCE = 16_000L
+    }
 }

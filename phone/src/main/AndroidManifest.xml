@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Acesso de longe com o celular parado (Doze corta a rede de quem não está liberado). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -18,8 +20,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
-        android:roundIcon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.WearPhone">
@@ -39,12 +41,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Processo próprio: no principal, o gl-updater usaria esta tela invisível para pedir permissão ou oferecer
+             atualização por cima do bloqueio, e a tarefa presa impediria os próximos desbloqueios. -->
         <activity
             android:name=".WakeActivity"
+            android:process=":wake"
             android:excludeFromRecents="true"
             android:exported="false"
             android:noHistory="true"
-            android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:taskAffinity=".wake"
             android:theme="@style/Theme.WearPhone.Invisible" />

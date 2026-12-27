@@ -1,4 +1,7 @@
-# WearPhone — controle o celular pelo Galaxy Watch
+# Wear Remote Phone — controle o celular pelo Galaxy Watch
+
+> Antes chamado Pulso Remote e WearPhone. O `applicationId` e os ids internos continuam `wearphone`, para a
+> atualização automática e o pareamento de quem já usa não quebrarem.
 
 Dois apps com o mesmo `applicationId` (`com.gusdslara.wearphone`) e a mesma chave de assinatura (exigência do Wear Data Layer):
 
@@ -11,8 +14,8 @@ Dois apps com o mesmo `applicationId` (`com.gusdslara.wearphone`) e a mesma chav
 
 ## Instalar (uma vez)
 
-Baixe `wearphone-phone-<versão>.apk` e `wearphone-wear-<versão>.apk` na página de
-[Releases](https://github.com/gusdslara/pulso-remote/releases) (ou em [apps.gustavolara.pro](https://apps.gustavolara.pro)), ou compile:
+Baixe `wear-remote-phone-<versão>.apk` e `wear-remote-phone-watch-<versão>.apk` na página de
+[Releases](https://github.com/gusdslara/wear-remote-phone/releases) (ou em [apps.gustavolara.pro](https://apps.gustavolara.pro)), ou compile:
 
 ```bash
 ./gradlew assembleRelease          # Windows: gradlew.bat assembleRelease
@@ -20,48 +23,41 @@ adb -s <CELULAR> install -r phone/build/outputs/apk/release/phone-release.apk
 adb -s <RELOGIO> install -r wear/build/outputs/apk/release/wear-release.apk
 ```
 
-No celular: abra **WearPhone** e toque em **Ativar em Acessibilidade**. Isso abre Acessibilidade › Apps instalados › WearPhone.
+No celular: abra **Wear Remote Phone** e toque em **Ativar em Acessibilidade**. Isso abre Acessibilidade › Apps instalados › Wear Remote Phone.
 Instalando por `adb` não aparece "configuração restrita". Por arquivo APK pode aparecer; nesse caso use Info do app › menu de três pontos › Permitir configurações restritas.
 
-Pronto. No relógio, abra **WearPhone**: ele conecta sozinho (modo **Automático** por padrão).
+Pronto. No relógio, abra **Wear Remote Phone**: ele conecta sozinho (modo **Automático** por padrão).
 
 ## Conexão
 
 - **Automático** (padrão):
-  - Se o celular estiver próximo via Bluetooth: tenta **Wi‑Fi LAN** (timeout curto de 3 s) → **Bluetooth** → **Remoto (relay E2EE)**.
+  - Se o celular estiver próximo via Bluetooth: tenta **Wi‑Fi LAN** (prazo curto) → **Bluetooth** → **Remoto (relay E2EE)**.
   - Se o celular estiver longe (sem nó próximo): tenta **Wi‑Fi LAN** → vai direto para **Remoto (relay E2EE)**.
 - **Wi‑Fi LAN**: TCP direto na porta `47800`. O celular publica IP, porta e um segredo de 256 bits pelo Data Layer. Usa handshake HMAC mútuo e AES‑256‑GCM em cada pacote.
 - **Bluetooth**: canal do Wear Data Layer (`ChannelClient`). Funciona quando o relógio está pareado por perto, com criptografia do próprio Wear OS.
-- **Remoto**: conexão pela internet (LTE do relógio ou qualquer Wi‑Fi) usando WebSocket + criptografia ponta a ponta (veja abaixo).
+- **Remoto**: conexão pela internet (LTE do relógio ou qualquer Wi‑Fi) usando WebSocket + criptografia ponta a ponta (veja abaixo). Precisa da senha do servidor, digitada uma vez no celular.
 
-Troque em Ações › Ajustes no relógio.
+Se a conexão cair ou não abrir, o relógio tenta de novo sozinho enquanto o app estiver aberto. Um par que some
+sem avisar é percebido em até 12 s no relógio e 16 s no celular.
+
+Troque no menu da borda direita › Ajustes.
 
 ## Acesso remoto fora da LAN (Relay E2EE)
 
-Quando o relógio está longe do celular (por exemplo, o relógio no Wi‑Fi do trabalho ou LTE e o celular em casa no 4G/Wi‑Fi), o **WearPhone** usa um relay WebSocket zero-knowledge:
+Quando o relógio está longe do celular (por exemplo, o relógio no Wi‑Fi do trabalho ou LTE e o celular em casa no 4G/Wi‑Fi), o **Wear Remote Phone** usa um relay WebSocket zero-knowledge:
 
 - **Criptografia ponta a ponta (E2EE)**: o segredo de 256 bits gerado no celular é enviado ao relógio via Data Layer e salvo em cache local (`WearPrefs`) no primeiro pareamento perto do celular — assim o relógio continua conectando mesmo completamente longe do alcance Bluetooth.
 - **Sala anônima**: o identificador da sala (`room`) é derivado com `SHA-256("wearphone-room:" || secret)` — o relay nunca vê o segredo nem a chave de sessão.
+- **Senha obrigatória**: o servidor só aceita quem manda a senha, no cabeçalho `Authorization` (nunca na URL). Ela não vem no app nem está no repositório: digite em **Acesso de longe** no celular, e o relógio a recebe pelo Data Layer quando está perto.
+- **Um relógio por vez**: outro relógio com a mesma chave recebe "Outro relógio está usando o celular" em vez de derrubar quem está em uso. O mesmo relógio, ao trocar de rede, retoma o lugar na hora.
+- **Celular parado**: o Android corta a rede de apps em segundo plano no modo Soneca. Toque em **Permitir com o celular parado** para o relógio alcançar o celular também nessa hora.
 - **Autenticação e sigilo**: mesmo sobre `ws://` ou por um servidor compartilhado, todo o tráfego passa pelo handshake mútuo HMAC-SHA256 (`Handshake`) e pacotes cifrados em AES‑256‑GCM (`SecureLink`).
 - **Desconectar o relógio**: no celular, **Desconectar relógio**; no relógio, Ajustes › **Desconectar**. O celular troca a chave, derruba as conexões e recusa Wi‑Fi, Bluetooth e relay até alguém tocar em **Permitir de novo** nele. Pelo relógio sem conexão, só a chave do relógio é apagada: desconecte também no celular.
-- **Configuração no celular**: em **Acesso de longe**, você pode ligar/desligar o relay. Em **Avançado**, usar o padrão (`wss://projetos.gustavolara.pro/wearphone/ws`) ou informar a URL e o token opcional da sua própria instância.
+- **Configuração no celular**: em **Acesso de longe**, você liga ou desliga, digita a senha e vê a situação (pronto, falta a senha, senha errada, servidor fora do ar). Em **Avançado**, informe o endereço da sua própria instância; o padrão é `wss://projetos.gustavolara.pro/wearphone/ws`.
 
 ### Self-hosting do relay
 
-Você pode hospedar o relay por conta própria usando o diretório [`relay/`](relay/README.md) (Node.js 24+, Docker Compose + Caddy) ou habilitando o endpoint `/wearphone/ws` integrado no `project-otg`:
-
-```bash
-cd relay
-docker compose up -d --build
-```
-
-Com token de acesso opcional (`WEARPHONE_TOKEN_HASH` = SHA-256 hex do token configurado no celular):
-
-```bash
-WEARPHONE_TOKEN_HASH="<sha256-hex>" docker compose up -d --build
-```
-
-Para mais detalhes (variáveis de ambiente, geração de token e `Caddyfile`), veja [`relay/README.md`](relay/README.md).
+Você pode hospedar o relay por conta própria usando o diretório [`relay/`](relay/README.md) (Node.js 24+, Docker Compose + Caddy). Ele não inicia sem senha. Passo a passo em [`relay/README.md`](relay/README.md).
 
 ## Uso no relógio
 
@@ -73,9 +69,8 @@ Para mais detalhes (variáveis de ambiente, geração de token e `Caddyfile`), v
 | **Preencher** | O círculo do relógio todo ocupado pela tela do celular. O zoom é calculado pelo formato de cada um, e dá para arrastar até os quatro cantos |
 | **Zoom livre** | Qualquer ampliação até 9×, com minimapa e nível de zoom enquanto a imagem se move |
 
-O botão no canto inferior esquerdo (superior direito, com zoom) alterna entre Tela inteira e Preencher. Com zoom, os botões
-somem 3 s depois do último uso; toque na alça da borda de baixo para trazê-los de volta, junto com os de mais e menos. O
-modo escolhido fica salvo.
+Nenhum botão fica por cima da imagem: todo toque nela é do celular, até na parte de baixo. Troque de modo no menu da borda
+direita. O modo escolhido fica salvo.
 
 ### Usar
 
@@ -84,17 +79,26 @@ modo escolhido fica salvo.
 | Toque | toque no celular |
 | Tocar e segurar | toque longo |
 | Arrastar, na tela inteira | rola o celular |
-| Arrastar, com zoom | move a imagem. O botão no canto inferior esquerdo troca para rolar o celular |
+| Arrastar, com zoom | move a imagem. **Arrastar**, no menu da direita, troca para rolar o celular |
 | **Pinça** | zoom em volta dos dedos. Dois dedos também movem a imagem e nunca viram toque no celular |
-| **Girar o bezel ou a coroa** | zoom. Sem bezel, toque na alça de baixo e use os botões de mais e menos |
-| Arrastar da borda esquerda para dentro | Voltar no celular |
-| Arrastar de baixo para cima | menu de ações |
+| **Girar o bezel ou a coroa** | zoom. Sem bezel, use os botões de mais e menos do menu da direita |
+| **Arrastar da borda esquerda para dentro** | menu do celular |
+| **Arrastar da borda direita para dentro** | menu do relógio |
 
-Com o celular bloqueado aparece só o botão **Desbloquear**. Desbloqueado e com um campo de texto em foco, o botão
-**Escrever**. Depois de uma queda de conexão, o toque só volta a valer quando chega uma imagem nova.
+O gesto de menu precisa nascer na borda física, na altura do meio, e ir para dentro. Toque, toque longo e arrasto vertical
+na borda continuam sendo do celular. Um traço curto em cada borda marca o lugar.
 
-O menu traz Voltar, Início, Apps e Escrever na primeira tela. Rolando: Recentes, Notificações, Atalhos rápidos, modos de
-visualização, Bloquear, volume, captura de tela, modo fluido, menu de energia e Ajustes.
+- **Menu do celular** (esquerda): Voltar no centro; em volta, Início, Recentes, Apps, Notificações, Atalhos rápidos, volume,
+  Bloquear, captura de tela, modo fluido, menu de energia e Sair do app.
+- **Menu do relógio** (direita): Escrever no centro, ou Desbloquear com o celular bloqueado; em volta, zoom, Preencher ou
+  Tela inteira, Arrastar (com zoom), Ajustes e Sair do app.
+
+Para fechar um menu: arraste para o lado, toque fora dele ou use o botão voltar. Na tela inteira, os ícones ao lado da
+imagem abrem os mesmos menus com um toque, e o da direita vira **Escrever** com um campo em foco ou **Desbloquear** com o
+celular bloqueado. Com TalkBack, os dois menus são botões na tela e ações da imagem.
+
+Sem conexão, arrastar da borda esquerda sai do app. Depois de uma queda, o toque só volta a valer quando chega uma imagem
+nova.
 
 ### Escrever
 
@@ -115,7 +119,11 @@ você digitar substitui tudo. Tocar em "mostrar senha" no celular não muda isso
 Dois limites: a imagem espelhada mostra o que a tela do celular mostra, inclusive uma senha revelada; e uma página web que troca o
 campo e os elementos ao lado dele ao revelar a senha, sem rótulo de senha, pode escapar dessa proteção.
 
-**PIN**: ao abrir o teclado, o celular já acorda e mostra a tela de PIN. Os dígitos são clicados nos botões do teclado de bloqueio via acessibilidade (há fallback para campo de senha). Se algum dígito não puder ser clicado, nada é confirmado. O PIN nunca é salvo.
+**PIN ou senha**: ao abrir, o celular acorda, mostra a tela de bloqueio e diz ao relógio se ela pede PIN ou senha. PIN vai pelo teclado numérico do relógio; senha, pelo teclado do sistema em modo senha (é preciso ter um teclado instalado no relógio). Dá para trocar entre os dois à mão.
+
+O celular apaga o que já estava digitado, confere quantos caracteres entraram e só então confirma. Sem a conta certa, recomeça sem confirmar. Um PIN ou senha recusado nunca é tentado de novo sozinho, e o relógio diz o motivo: incorreto, aguarde N segundos, padrão, PIN do chip. Se a conexão cair no meio, o mesmo pedido é repetido e o celular não digita duas vezes. PIN e senha não são salvos nem vão para o log.
+
+Limites: padrão é desenhado na imagem da tela; depois de reiniciar o celular, o PIN tem de ser digitado nele uma vez, porque o Android só libera o app depois disso. Celular com versão antiga do app aceita só o caminho antigo, sem resposta detalhada.
 
 ## Captura de tela
 
@@ -123,6 +131,10 @@ campo e os elementos ao lado dele ao revelar a senha, sem rótulo de senha, pode
 - **Fluido (opcional)**: MediaProjection, cerca de 10 quadros por segundo. Pede "Iniciar gravação" no celular a cada uso, e o Android 15+ desliga ao bloquear. O app volta sozinho para o modo leve.
 
 O relógio pede só a região visível, já no tamanho do relógio (fluxo: 1 pedido em andamento). Assim, zoom não custa banda extra. Enquanto o quadro novo não chega, o zoom é aplicado localmente.
+
+## Bateria da tela de bloqueio
+
+`core/src/test/.../RealUnlock.kt` é uma bateria contra um emulador ou celular de teste (ela troca a senha de bloqueio do aparelho). Com o app de debug instalado e o serviço de acessibilidade ligado, rode a classe `RealUnlock` com as variáveis descritas no topo do arquivo. Ela alterna tela apagada, acesa, sobras digitadas, senha errada seguida da certa e queda de conexão, e pergunta ao Android, não ao app, se abriu.
 
 ## Limitações conhecidas
 

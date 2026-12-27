@@ -8,12 +8,14 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -23,10 +25,17 @@ class WsConnection internal constructor(
     private val socket: Socket,
     rawIn: BufferedInputStream,
     private val rawOut: OutputStream,
+    private val rawSocket: Socket = socket,
 ) : Closeable {
     private val outLock = Any()
     private val maskRnd = SecureRandom()
     @Volatile private var closed = false
+    private val frames = AtomicInteger()
+
+    /** Quadros recebidos, inclusive ping e pong: mostra se o servidor ainda está do outro lado. */
+    val received get() = frames.get()
+
+    fun ping() = writeFrame(OPCODE_PING, ByteArray(0), 0, 0)
 
     val output: OutputStream = WsOutputStream()
     val input: InputStream = WsInputStream(rawIn)
@@ -89,7 +98,8 @@ class WsConnection internal constructor(
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { rawOut.close() }
+        // Primeiro o TCP: fechar o TLS espera um envio preso, e um par que sumiu prende o envio por minutos.
+        runCatching { rawSocket.close() }
         runCatching { socket.close() }
     }
 
@@ -135,6 +145,7 @@ class WsConnection internal constructor(
                     return false
                 }
                 val b1 = dataIn.readUnsignedByte()
+                frames.incrementAndGet()
                 val opcode = b0 and 0x0F
                 val masked = (b1 and 0x80) != 0
                 var len = (b1 and 0x7F).toLong()
@@ -243,15 +254,20 @@ object WsClient {
         socketFactory: SocketFactory? = null,
         connectTimeoutMs: Int = 6000,
         readTimeoutMs: Int = 30000,
+        tls: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+        /** Pela rede escolhida, e não pela padrão: no relógio, a padrão pode ser o Bluetooth. */
+        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+        /** O socket em uso, para quem quiser desistir no meio. */
+        onSocket: (Socket) -> Unit = {},
     ): WsConnection {
         val uri = URI(url)
-        val scheme = uri.scheme?.lowercase() ?: throw IOException("URL WebSocket sem scheme: $url")
+        val scheme = uri.scheme?.lowercase() ?: throw IOException("Endereço sem wss://")
         val isWss = when (scheme) {
             "wss" -> true
             "ws" -> false
             else -> throw IOException("Scheme não suportado: $scheme")
         }
-        val host = uri.host ?: throw IOException("URL WebSocket sem host: $url")
+        val host = uri.host ?: throw IOException("Endereço sem servidor")
         val defaultPort = if (isWss) 443 else 80
         val port = if (uri.port != -1) uri.port else defaultPort
         val path = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
@@ -260,17 +276,17 @@ object WsClient {
         val hostHeader = if (port == defaultPort) host else "$host:$port"
 
         val factory = socketFactory ?: SocketFactory.getDefault()
-        val rawSocket = factory.createSocket()
+        val rawSocket = dial(factory, resolve(host), port, connectTimeoutMs, onSocket)
         var socket: Socket = rawSocket
         try {
             rawSocket.soTimeout = connectTimeoutMs
-            rawSocket.connect(InetSocketAddress(host, port), connectTimeoutMs)
             if (isWss) {
-                val sslSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                    .createSocket(rawSocket, host, port, true)
+                val sslSocket = tls.createSocket(rawSocket, host, port, true) as SSLSocket
                 socket = sslSocket
                 sslSocket.soTimeout = connectTimeoutMs
-                (sslSocket as? SSLSocket)?.startHandshake()
+                // Sem isto o Java aceita o certificado de qualquer outro site, e a senha iria para ele.
+                sslSocket.sslParameters = sslSocket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                sslSocket.startHandshake()
             }
             runCatching { socket.tcpNoDelay = true }
 
@@ -296,9 +312,7 @@ object WsClient {
             val rawIn = BufferedInputStream(socket.getInputStream(), 16 * 1024)
             val statusLine = readHttpLine(rawIn)
             val statusParts = statusLine.split(" ", limit = 3)
-            if (statusParts.size < 2 || !statusParts[0].startsWith("HTTP/1.") || statusParts[1] != "101") {
-                throw IOException("Handshake WebSocket falhou: $statusLine")
-            }
+            if (statusParts.size < 2 || !statusParts[0].startsWith("HTTP/1.")) throw IOException("Resposta inesperada do servidor")
 
             val headers = HashMap<String, String>()
             while (true) {
@@ -312,6 +326,10 @@ object WsClient {
                 }
             }
 
+            if (statusParts[1] != "101") {
+                throw WsRefused(statusParts[1].toIntOrNull() ?: 0, headers["retry-after"]?.toIntOrNull())
+            }
+
             val expectedAccept = Base64.getEncoder().encodeToString(
                 MessageDigest.getInstance("SHA-1")
                     .digest((secKey + WS_GUID).toByteArray(Charsets.US_ASCII))
@@ -322,12 +340,30 @@ object WsClient {
             }
 
             socket.soTimeout = readTimeoutMs
-            return WsConnection(socket, rawIn, rawOut)
+            return WsConnection(socket, rawIn, rawOut, rawSocket)
         } catch (t: Throwable) {
             runCatching { socket.close() }
             if (socket !== rawSocket) runCatching { rawSocket.close() }
             throw t
         }
+    }
+
+    /** Tenta cada endereço do servidor: um IPv6 sem rota não pode esconder o IPv4 que funciona. */
+    private fun dial(factory: SocketFactory, addresses: Array<InetAddress>, port: Int, timeoutMs: Int, onSocket: (Socket) -> Unit): Socket {
+        var last: IOException? = null
+        val each = if (addresses.size > 1) maxOf(2000, timeoutMs / 2) else timeoutMs
+        for (a in addresses.take(4)) {
+            val s = factory.createSocket()
+            onSocket(s)
+            try {
+                s.connect(InetSocketAddress(a, port), each)
+                return s
+            } catch (e: IOException) {
+                runCatching { s.close() }
+                last = e
+            }
+        }
+        throw last ?: IOException("Servidor sem endereço")
     }
 
     private fun readHttpLine(inp: InputStream): String {

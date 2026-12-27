@@ -10,7 +10,7 @@ class TouchTrackerTest {
     // Relógio de 225dp a 2 px/dp.
     private fun tracker() = TouchTracker(450f, 450f, 2f, 16f)
 
-    private val toPhone = { t: Touch -> t is Touch.Tap || t is Touch.LongPress || t is Touch.Swipe || t is Touch.EdgeBack }
+    private val toPhone = { t: Touch -> t is Touch.Tap || t is Touch.LongPress || t is Touch.Swipe }
 
     private fun p(x: Float, y: Float, id: Long = 1) = Pt(id, x, y)
 
@@ -103,29 +103,76 @@ class TouchTrackerTest {
         assertEquals(Touch.PanEnd, pan.last())
     }
 
-    @Test fun leftEdgeGoesBackOnlyWhenHorizontal() {
-        assertEquals(1, drag(p(10f, 225f), p(200f, 230f)).count { it is Touch.EdgeBack })
-        assertTrue(drag(p(10f, 225f), p(200f, 230f)).none { it is Touch.Swipe })
-        val vertical = drag(p(10f, 150f), p(30f, 330f))
-        assertTrue(vertical.none { it is Touch.EdgeBack })
-        assertEquals(1, vertical.count { it is Touch.Swipe })
-        assertTrue(drag(p(10f, 150f), p(30f, 330f), pan = true).any { it is Touch.Pan })
-        val short = drag(p(10f, 225f), p(80f, 225f))
-        assertTrue(short.none(toPhone))
-        assertEquals(Touch.EdgeProgress(0f), short.last())
+    private fun opened(out: List<Touch>) = out.filterIsInstance<Touch.EdgeEnd>().map { it.side to it.open }
+
+    @Test fun tapOnTheEdgeIsThePhones() {
+        for (at in listOf(p(8f, 225f), p(442f, 225f), p(225f, 445f), p(225f, 5f))) {
+            val k = tracker()
+            k.onEvent(0, listOf(at), true)
+            assertEquals(listOf(Touch.Tap(at.x, at.y)), k.onEvent(50, emptyList(), true))
+        }
     }
 
-    @Test fun menuOpensOnlyFromTheNarrowBase() {
-        assertEquals(1, drag(p(225f, 445f), p(225f, 300f)).count { it is Touch.OpenMenu })
-        assertTrue(drag(p(225f, 445f), p(225f, 300f)).none(toPhone))
-        assertTrue(drag(p(225f, 390f), p(225f, 200f)).none { it is Touch.OpenMenu }) // a 30dp da base
-        assertTrue(drag(p(120f, 430f), p(120f, 200f)).none { it is Touch.OpenMenu }) // fora do centro
-    }
-
-    @Test fun handleTapShowsControls() {
+    @Test fun longPressOnTheEdgeIsThePhones() {
         val k = tracker()
-        k.onEvent(0, listOf(p(225f, 440f)), true)
-        assertEquals(listOf(Touch.HandleTap), k.onEvent(50, emptyList(), true))
+        k.onEvent(0, listOf(p(8f, 225f)), false)
+        assertEquals(listOf(Touch.LongPress(8f, 225f)), k.onTimeout(500))
+    }
+
+    @Test fun dragFromEachEdgeOpensItsMenuAndSendsNothing() {
+        for (pan in listOf(false, true)) {
+            val left = drag(p(10f, 225f), p(200f, 235f), pan)
+            val right = drag(p(440f, 225f), p(250f, 215f), pan)
+            assertEquals(listOf(Side.LEFT to true), opened(left))
+            assertEquals(listOf(Side.RIGHT to true), opened(right))
+            for (out in listOf(left, right)) assertTrue(out.toString(), out.all { it is Touch.Edge || it is Touch.EdgeEnd })
+        }
+    }
+
+    @Test fun dragThatStartsOutsideTheBandIsThePhones() {
+        for (from in listOf(p(60f, 225f), p(390f, 225f))) {
+            val out = drag(from, p(225f, 225f))
+            assertTrue(opened(out).isEmpty())
+            assertEquals(1, out.count { it is Touch.Swipe })
+        }
+    }
+
+    @Test fun verticalDragOnTheEdgeStillScrolls() {
+        val out = drag(p(12f, 200f), p(30f, 330f))
+        assertTrue(opened(out).isEmpty())
+        assertEquals(1, out.count { it is Touch.Swipe })
+        assertTrue(drag(p(12f, 200f), p(30f, 330f), pan = true).any { it is Touch.Pan })
+    }
+
+    @Test fun topAndBottomNeverOpenAMenu() {
+        for (from in listOf(p(225f, 445f), p(225f, 5f), p(110f, 410f), p(340f, 410f))) {
+            val out = drag(from, p(225f, 225f))
+            assertTrue("$from", opened(out).isEmpty())
+            assertEquals("$from", 1, out.count { it is Touch.Swipe })
+        }
+    }
+
+    @Test fun comingBackBeforeReleasingGivesUp() {
+        val k = tracker()
+        for ((i, x) in listOf(10f, 60f, 140f, 200f, 120f, 40f, 12f).withIndex()) k.onEvent(i * 16L, listOf(p(x, 225f)), false)
+        assertEquals(listOf(Touch.EdgeEnd(Side.LEFT, false)), k.onEvent(110, emptyList(), false))
+    }
+
+    @Test fun shortSlowDragDoesNotOpenButAFlickDoes() {
+        assertEquals(listOf(Side.LEFT to false), opened(drag(p(10f, 225f), p(70f, 225f), steps = 60)))
+        assertEquals(listOf(Side.LEFT to true), opened(drag(p(10f, 225f), p(70f, 225f), steps = 4)))
+    }
+
+    @Test fun secondFingerTurnsTheEdgeDragIntoAPinch() {
+        val k = tracker(); val out = ArrayList<Touch>()
+        out += k.onEvent(0, listOf(p(10f, 225f)), false)
+        out += k.onEvent(30, listOf(p(80f, 225f)), false)
+        out += k.onEvent(50, listOf(p(80f, 225f), p(300f, 225f, 2)), false)
+        out += k.onEvent(80, listOf(p(60f, 225f), p(320f, 225f, 2)), false)
+        out += k.onEvent(100, emptyList(), false)
+        assertTrue(opened(out).isEmpty())
+        assertTrue(out.none(toPhone))
+        assertEquals(1, out.count { it is Touch.PinchEnd })
     }
 
     @Test fun rotaryCountsClicksAndAccumulatesTheCrown() {
@@ -163,5 +210,16 @@ class TouchTrackerTest {
         assertTrue(out.toString(), out.none(toPhone))
         assertEquals(1, out.count { it is Touch.PinchStart })
         assertEquals(false, r.claims(1))
+    }
+
+    @Test fun edgeDragOverANoticeButtonStillPullsTheMenu() {
+        val r = TouchRouter(tracker()); val out = ArrayList<Touch>()
+        r.claims(1); out += r.onEvent(0, listOf(p(12f, 225f)), taken = true, pan = false)
+        r.claims(1); out += r.onEvent(30, listOf(p(90f, 225f)), taken = false, pan = false)
+        assertTrue(r.claims(1)) // daqui em diante o botão perde o dedo
+        out += r.onEvent(60, listOf(p(200f, 225f)), taken = false, pan = false)
+        r.claims(0); out += r.onEvent(80, emptyList(), taken = false, pan = false)
+        assertEquals(listOf(Side.LEFT to true), opened(out))
+        assertTrue(out.none(toPhone))
     }
 }
