@@ -14,8 +14,8 @@ android {
         minSdk = 30
         targetSdk = 34
         // Sobrescrevíveis por -PversionCode/-PversionName (builds de teste); o padrão é a versão publicada.
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 5
-        versionName = (project.findProperty("versionName") as String?) ?: "3.0.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 6
+        versionName = (project.findProperty("versionName") as String?) ?: "3.1.0"
     }
     // Assinatura de release: keystore.properties na raiz (fora do git; aponta para ~/dev/keystores/wearphone).
     // Phone e wear usam a MESMA chave (exigência do Wear Data Layer); chave estável = a atualização automática
