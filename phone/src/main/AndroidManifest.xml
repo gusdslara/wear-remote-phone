@@ -41,12 +41,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Processo próprio: no principal, o gl-updater usaria esta tela invisível para pedir permissão ou oferecer
+             atualização por cima do bloqueio, e a tarefa presa impediria os próximos desbloqueios. -->
         <activity
             android:name=".WakeActivity"
+            android:process=":wake"
             android:excludeFromRecents="true"
             android:exported="false"
             android:noHistory="true"
-            android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:taskAffinity=".wake"
             android:theme="@style/Theme.WearPhone.Invisible" />

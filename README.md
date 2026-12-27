@@ -111,7 +111,11 @@ você digitar substitui tudo. Tocar em "mostrar senha" no celular não muda isso
 Dois limites: a imagem espelhada mostra o que a tela do celular mostra, inclusive uma senha revelada; e uma página web que troca o
 campo e os elementos ao lado dele ao revelar a senha, sem rótulo de senha, pode escapar dessa proteção.
 
-**PIN**: ao abrir o teclado, o celular já acorda e mostra a tela de PIN. Os dígitos são clicados nos botões do teclado de bloqueio via acessibilidade (há fallback para campo de senha). Se algum dígito não puder ser clicado, nada é confirmado. O PIN nunca é salvo.
+**PIN ou senha**: ao abrir, o celular acorda, mostra a tela de bloqueio e diz ao relógio se ela pede PIN ou senha. PIN vai pelo teclado numérico do relógio; senha, pelo teclado do sistema em modo senha (é preciso ter um teclado instalado no relógio). Dá para trocar entre os dois à mão.
+
+O celular apaga o que já estava digitado, confere quantos caracteres entraram e só então confirma. Sem a conta certa, recomeça sem confirmar. Um PIN ou senha recusado nunca é tentado de novo sozinho, e o relógio diz o motivo: incorreto, aguarde N segundos, padrão, PIN do chip. Se a conexão cair no meio, o mesmo pedido é repetido e o celular não digita duas vezes. PIN e senha não são salvos nem vão para o log.
+
+Limites: padrão é desenhado na imagem da tela; depois de reiniciar o celular, o PIN tem de ser digitado nele uma vez, porque o Android só libera o app depois disso. Celular com versão antiga do app aceita só o caminho antigo, sem resposta detalhada.
 
 ## Captura de tela
 
@@ -119,6 +123,10 @@ campo e os elementos ao lado dele ao revelar a senha, sem rótulo de senha, pode
 - **Fluido (opcional)**: MediaProjection, cerca de 10 quadros por segundo. Pede "Iniciar gravação" no celular a cada uso, e o Android 15+ desliga ao bloquear. O app volta sozinho para o modo leve.
 
 O relógio pede só a região visível, já no tamanho do relógio (fluxo: 1 pedido em andamento). Assim, zoom não custa banda extra. Enquanto o quadro novo não chega, o zoom é aplicado localmente.
+
+## Bateria da tela de bloqueio
+
+`core/src/test/.../RealUnlock.kt` é uma bateria contra um emulador ou celular de teste (ela troca a senha de bloqueio do aparelho). Com o app de debug instalado e o serviço de acessibilidade ligado, rode a classe `RealUnlock` com as variáveis descritas no topo do arquivo. Ela alterna tela apagada, acesa, sobras digitadas, senha errada seguida da certa e queda de conexão, e pergunta ao Android, não ao app, se abriu.
 
 ## Limitações conhecidas
 

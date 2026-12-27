@@ -12,6 +12,7 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -38,7 +39,9 @@ class KeyboardActivity : Activity(), Keyboard {
     private val ime get() = getSystemService(InputMethodManager::class.java)
     private lateinit var field: EditText
     private var secure = false
+    private var unlocking = false
     private var closing = false
+    private var done = false
     /** Texto posto por nós, não digitado. */
     private var showing = false
     /** Texto a mostrar quando o teclado reabrir. */
@@ -47,8 +50,11 @@ class KeyboardActivity : Activity(), Keyboard {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val t = model ?: return finish()
-        secure = t.ui.mode == TextMode.SECURE
-        t.beginTyping(this)
+        unlocking = intent.getBooleanExtra(EXTRA_UNLOCK, false)
+        secure = unlocking || t.ui.mode == TextMode.SECURE
+        if (secure) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        // A senha do bloqueio não é edição de um campo em foco: segue pelo pedido de desbloqueio.
+        if (!unlocking) t.beginTyping(this)
         val side = minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
 
         field = EditText(this).apply {
@@ -66,7 +72,7 @@ class KeyboardActivity : Activity(), Keyboard {
             typeface = Typeface.DEFAULT
             imeOptions = EditorInfo.IME_ACTION_DONE or if (secure) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0
             isSaveEnabled = false
-            hint = if (secure) "Digite a senha" else t.ui.hint.ifBlank { "Escreva aqui" }
+            hint = if (unlocking) "Senha do celular" else if (secure) "Digite a senha" else t.ui.hint.ifBlank { "Escreva aqui" }
             if (!secure) {
                 setText(t.ui.buf.text)
                 setSelection(t.ui.buf.start.coerceAtMost(text.length), t.ui.buf.end.coerceAtMost(text.length))
@@ -149,19 +155,25 @@ class KeyboardActivity : Activity(), Keyboard {
 
     private fun done() {
         val s = field.text.toString()
-        if (secure && s.isNotEmpty()) model?.submit(s)
+        if (done) return
+        done = true
+        if (secure && s.isNotEmpty()) { if (unlocking) unlock?.invoke(s) else model?.submit(s) }
+        field.text.clear()
         finish()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         // Só na saída: o teclado ainda pode entregar um trecho entre o fechar e aqui.
-        if (::field.isInitialized) model?.endTyping(this)
+        if (::field.isInitialized && !unlocking) model?.endTyping(this)
         super.onDestroy()
     }
 
     companion object {
         /** Mesmo processo, mesma vida da MainActivity. Sem ele (processo recriado), a tela se fecha. */
         var model: TextModel? = null
+        /** Destino da senha da tela de bloqueio. */
+        var unlock: ((String) -> Unit)? = null
+        const val EXTRA_UNLOCK = "unlock"
     }
 }

@@ -455,45 +455,6 @@ class TextTest {
         assertFalse(Frame.decode(frame.copyOf(frame.size - 4)).blocked)
     }
 
-    // ---- PIN ----
-
-    private class Pad(val missing: Char? = null, val failAt: Int = -1) {
-        val screen = StringBuilder()
-        var confirmed = false
-        var clicks = 0
-        val entry = PinEntry<Char>(
-            key = { if (it == missing) null else it },
-            click = { if (clicks++ == failAt) false else { screen.append(it); true } },
-            erase = { screen.deleteCharAt(screen.length - 1) },
-            enter = { confirmed = true; true },
-        )
-    }
-
-    @Test fun completePinIsConfirmed() {
-        val p = Pad()
-        assertEquals(PinResult.SUBMITTED, p.entry.type(true, "1234", true))
-        assertEquals("1234", p.screen.toString())
-        assertTrue(p.confirmed)
-    }
-
-    @Test fun incompletePinIsNeverConfirmed() {
-        val a = Pad(missing = '3')
-        assertEquals(PinResult.MISSING_KEY, a.entry.type(true, "1234", true))
-        assertEquals(0, a.clicks)
-        assertFalse(a.confirmed)
-        val c = Pad(failAt = 2)
-        assertEquals(PinResult.MISSING_KEY, c.entry.type(true, "1234", true))
-        assertEquals("", c.screen.toString())
-        assertFalse(c.confirmed)
-    }
-
-    @Test fun unlockedPhoneGetsNoClicks() {
-        val p = Pad()
-        assertEquals(PinResult.ALREADY_UNLOCKED, p.entry.type(false, "1234", true))
-        assertEquals(0, p.clicks)
-        assertFalse(p.confirmed)
-    }
-
     // ---- ritmo ----
 
     @Test fun captureSlowsDownAfterTenEqualShots() {
